@@ -1,0 +1,4 @@
+formats = ["openai", "anthropic"]
+
+[env]
+AI_SDK_TELEMETRY_DISABLED = "1"

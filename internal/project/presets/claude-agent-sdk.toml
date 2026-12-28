@@ -1,0 +1,9 @@
+formats = ["anthropic"]
+
+[env]
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
+DISABLE_AUTOUPDATER = "1"
+CLAUDE_CONFIG_DIR = "/workspace/.claude"
+# Offer all tools at once. Searching for them needs provider features that servers
+# copying the Anthropic API often lack.
+ENABLE_TOOL_SEARCH = "false"

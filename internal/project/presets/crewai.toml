@@ -1,0 +1,9 @@
+formats = ["openai", "anthropic"]
+
+[env]
+OPENAI_API_BASE = "{openai_url}"
+CREWAI_DISABLE_TELEMETRY = "true"
+CREWAI_DISABLE_TRACKING = "true"
+CREWAI_TRACING_ENABLED = "false"
+OTEL_SDK_DISABLED = "true"
+CREWAI_STORAGE_DIR = "/workspace/crewai"

@@ -1,0 +1,53 @@
+:root { color-scheme: light dark; --bg: #f6f7f8; --panel: #fff; --ink: #101418; --soft: #5a646e; --line: #d8dde2; --mark: #ffd84a; --bad: #b3261e;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+@media (prefers-color-scheme: dark) { :root { --bg: #101418; --panel: #181d22; --ink: #eef1f3; --soft: #9aa5af; --line: #2c343b; --bad: #ff8a80; } }
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; height: 100dvh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink); font: 15px/1.5 system-ui, sans-serif; }
+button, input, select, textarea { font: inherit; color: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); padding: 7px 11px; min-width: 0; }
+button { cursor: pointer; }
+button:hover { border-color: var(--soft); }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+header { display: flex; flex-wrap: wrap; gap: 10px 28px; align-items: center; padding: 12px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.who { display: flex; align-items: baseline; gap: 12px; }
+.who b { font-size: 18px; }
+#state { color: var(--soft); font-size: 13px; }
+#state.off { color: var(--bad); }
+#goalform { flex: 1 1 420px; display: flex; align-items: center; gap: 10px; }
+#goalform input { flex: 1; }
+label { color: var(--soft); font-size: 13px; }
+main { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1fr) 300px; }
+#feed { overflow-y: auto; padding: 14px 20px 30px; }
+#tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+#tabs button { padding: 3px 11px; font-size: 13px; background: none; }
+#tabs button[aria-pressed=true] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+#items { list-style: none; margin: 0; padding: 0; max-width: 860px; }
+#items li { display: grid; grid-template-columns: 66px minmax(0, 1fr); gap: 0 14px; padding: 7px 0; }
+time { color: var(--soft); font: 12px/1.9 var(--mono); }
+.head { font-size: 13px; color: var(--soft); }
+.head b { color: var(--ink); font-weight: 600; }
+.body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.box .body { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 9px 13px; margin-top: 3px; }
+.you .body { background: var(--mark); border-color: var(--mark); color: #101418; }
+.quiet { font-size: 13px; color: var(--soft); }
+.quiet .body { font-family: var(--mono); font-size: 12.5px; }
+.refused .body, .refused .head b { color: var(--bad); }
+.open .body::after { content: ""; display: inline-block; width: 7px; height: 1em; margin-left: 2px; vertical-align: -2px; background: var(--soft); }
+.tool { font-family: var(--mono); font-size: 13px; }
+details { margin-top: 5px; font-size: 13px; color: var(--soft); }
+summary { cursor: pointer; }
+details pre { max-height: 260px; overflow: auto; margin: 6px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); font: 12px/1.5 var(--mono); }
+#empty { color: var(--soft); }
+aside { overflow-y: auto; border-left: 1px solid var(--line); padding: 16px 20px; }
+aside section + section { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }
+aside h2 { margin: 0 0 2px; font-size: 15px; }
+aside p { margin: 0 0 8px; color: var(--soft); font-size: 13px; }
+dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 14px; margin: 0; font-size: 13px; }
+dt { color: var(--soft); }
+dd { margin: 0; overflow-wrap: anywhere; }
+#send { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 12px 20px; background: var(--panel); border-top: 1px solid var(--line); }
+#send textarea { flex: 1 1 280px; resize: vertical; }
+#send button { background: var(--mark); border-color: var(--mark); color: #101418; font-weight: 600; }
+#error { margin: 0; padding: 8px 20px; background: var(--panel); color: var(--bad); }
+#error:empty { display: none; }
+@media (max-width: 760px) { main { grid-template-columns: 1fr; overflow-y: auto; } #feed, aside { overflow: visible; } aside { border-left: 0; border-top: 1px solid var(--line); } #goalform { flex-basis: 100%; } }

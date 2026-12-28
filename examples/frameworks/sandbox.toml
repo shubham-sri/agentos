@@ -1,0 +1,59 @@
+# One agent per framework, each with a tool of its own and the AgentOS tools over MCP.
+#   agentos simulate                      (first terminal)
+#   SIM_KEY=sim-key agentos run           (second terminal, in this folder)
+#   agentos send "Use find_price for product=clinicdesk, then get_goal"
+[sandbox]
+name = "frameworks"
+goal = "Show that every framework runs"
+
+[providers.sim-openai]
+format   = "openai"
+base_url = "http://127.0.0.1:7090/v1"
+key_env  = "SIM_KEY"
+
+[providers.sim-anthropic]
+format   = "anthropic"
+base_url = "http://127.0.0.1:7090"
+key_env  = "SIM_KEY"
+
+[agents.crewai]
+code      = "./crewai"
+command   = ["python", "main.py"]
+framework = "crewai"
+models    = ["sim-openai/pretend-large"]
+access    = { cpus = 1.0, memory_mb = 1024, pids = 256 }
+
+[agents.openai-agents]
+code      = "./openai-agents"
+command   = ["python", "main.py"]
+framework = "openai-agents"
+models    = ["sim-openai/pretend-large"]
+access    = { cpus = 1.0, memory_mb = 1024, pids = 256 }
+
+[agents.autogen]
+code      = "./autogen"
+command   = ["python", "main.py"]
+framework = "autogen"
+models    = ["sim-openai/pretend-large"]
+access    = { cpus = 1.0, memory_mb = 1024, pids = 256 }
+
+[agents.llamaindex]
+code      = "./llamaindex"
+command   = ["python", "main.py"]
+framework = "llamaindex"
+models    = ["sim-openai/pretend-large"]
+access    = { cpus = 1.0, memory_mb = 1024, pids = 256 }
+
+[agents.claude-agent-sdk]
+code      = "./claude-agent-sdk"
+command   = ["python", "main.py"]
+framework = "claude-agent-sdk"
+models    = ["sim-anthropic/*"]
+access    = { cpus = 1.0, memory_mb = 1024, pids = 256, tmp_mb = 256 }
+
+[agents.vercel-ai-sdk]
+code      = "./vercel-ai-sdk"
+command   = ["node", "main.ts"]
+framework = "vercel-ai-sdk"
+models    = ["sim-openai/pretend-large"]
+access    = { cpus = 1.0, memory_mb = 512 }

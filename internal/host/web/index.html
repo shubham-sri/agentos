@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AgentOS</title>
+<link rel="stylesheet" href="app.css">
+<link rel="icon" href="data:,">
+<header>
+  <div class="who"><b id="name">AgentOS</b><span id="state" role="status">Connecting</span></div>
+  <form id="goalform"><label for="goal">Goal</label><input id="goal" autocomplete="off" required><button>Change goal</button></form>
+</header>
+<main>
+  <section id="feed" aria-label="Activity">
+    <nav id="tabs" aria-label="Show"></nav>
+    <ol id="items"></ol>
+    <p id="empty">Nothing yet. Send an agent a message to start.</p>
+  </section>
+  <aside id="agents" aria-label="Agents"></aside>
+</main>
+<form id="send">
+  <label for="to">To</label><select id="to"></select>
+  <label for="priority">Priority</label><select id="priority"><option>low<option selected>normal<option>high<option>urgent</select>
+  <textarea id="text" rows="1" placeholder="Message an agent" aria-label="Message" required></textarea>
+  <button>Send</button>
+</form>
+<p id="error" role="alert"></p>
+<script src="app.js"></script>
+</html>

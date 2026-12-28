@@ -1,0 +1,4 @@
+/dist/
+/bin/
+/internal/engine/pipebin/pipe-*
+.DS_Store
