@@ -1,0 +1,5 @@
+# Tracing would send every run to OpenAI.
+formats = ["openai"]
+
+[env]
+OPENAI_AGENTS_DISABLE_TRACING = "1"

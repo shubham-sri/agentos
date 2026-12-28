@@ -1,0 +1,39 @@
+# Two LangGraph agents with no internet and no API key. They use the pretend provider:
+#   agentos simulate                      (first terminal)
+#   SIM_KEY=sim-key agentos run           (second terminal, in this folder)
+#
+# For a real model, delete the [providers] parts, set
+#   models = ["openai/<model>"]  or  ["anthropic/<model>"]
+# and run with OPENAI_API_KEY or ANTHROPIC_API_KEY set.
+[sandbox]
+name = "crm-research"
+goal = "Compare CRM tools for small clinics"
+
+[providers.sim-openai]
+format   = "openai"
+base_url = "http://127.0.0.1:7090/v1"
+key_env  = "SIM_KEY"
+[providers.sim-openai.prices]
+"pretend-large" = [2.0, 10.0]             # dollars per million tokens, in and out
+
+[providers.sim-anthropic]
+format   = "anthropic"
+base_url = "http://127.0.0.1:7090"
+key_env  = "SIM_KEY"
+
+[agents.researcher]
+code          = "./researcher"
+command       = ["python", "main.py"]
+goal          = "Collect prices and features"
+framework     = "langgraph"
+models        = ["sim-openai/pretend-large"]
+max_spend_usd = 0.50
+access        = { memory_mb = 512, can_message = ["writer"] }
+
+[agents.writer]
+code      = "./writer"
+command   = ["python", "main.py"]
+goal      = "Turn findings into a short comparison"
+framework = "langgraph"
+models    = ["sim-anthropic/pretend-small"]
+access    = { memory_mb = 512 }

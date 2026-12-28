@@ -1,0 +1,11 @@
+# LangChain and LangGraph. ChatOpenAI and ChatAnthropic read the addresses AgentOS
+# always sets, so only tracing, which needs the internet, is changed here.
+formats = ["openai", "anthropic"]
+
+[env]
+LANGSMITH_TRACING = "false"
+LANGCHAIN_TRACING_V2 = "false"
+OPENAI_API_BASE = "{openai_url}"
+
+[check]
+hardcoded = ["api.smith.langchain.com"]

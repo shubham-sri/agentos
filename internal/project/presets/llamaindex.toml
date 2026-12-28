@@ -1,0 +1,5 @@
+formats = ["openai", "anthropic"]
+
+[env]
+OPENAI_API_BASE = "{openai_url}"
+LLAMA_INDEX_CACHE_DIR = "/tmp/llama_index"
