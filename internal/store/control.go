@@ -214,6 +214,7 @@ type Stop struct {
 	Reason   string    `json:"reason"`
 	Evidence string    `json:"evidence"`
 	Snapshot string    `json:"snapshot"`
+	Saved    bool      `json:"saved"` // saving was tried, so Snapshot is final
 }
 
 func (s *Store) Stopped() (*Stop, error) {
@@ -240,30 +241,4 @@ func (s *Store) SetStopped(st *Stop) error {
 func (s *Store) Copy(path string) error {
 	_, err := s.db.Exec("VACUUM INTO ?", path)
 	return err
-}
-
-// Restore brings back queues, saved state and goals from a copy. The log and the
-// record of what was spent stay as they are, so going back never hides either.
-func (s *Store) Restore(path string) error {
-	if _, err := s.db.Exec("ATTACH DATABASE ? AS old", path); err != nil {
-		return err
-	}
-	defer s.db.Exec("DETACH DATABASE old")
-	return s.tx(func(t *sql.Tx) error {
-		for _, q := range []string{
-			"DELETE FROM messages", "INSERT INTO messages SELECT * FROM old.messages",
-			"DELETE FROM unread", "INSERT INTO unread SELECT * FROM old.unread",
-			"DELETE FROM state", "INSERT INTO state SELECT * FROM old.state",
-			"DELETE FROM approvals", "INSERT INTO approvals SELECT * FROM old.approvals",
-			// Goals keep their history: each old one that differs is set again.
-			`INSERT INTO goals(at,agent,text,origin) SELECT ` + fmt.Sprint(now()) + `, o.agent, o.text, 'snapshot' FROM old.goals o
-			 WHERE o.version=(SELECT max(version) FROM old.goals WHERE agent=o.agent)
-			 AND o.text!=coalesce((SELECT text FROM goals g WHERE g.agent=o.agent ORDER BY version DESC LIMIT 1),'')`,
-		} {
-			if _, err := t.Exec(q); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
 }

@@ -1,5 +1,5 @@
 // Command pipe is the only program in the pipe container. See internal/pipe. The
-// other commands are for Kubernetes, where it also prepares and looks after a pod.
+// other commands look at workspaces, and prepare and look after pods on Kubernetes.
 package main
 
 import (
@@ -23,6 +23,8 @@ func main() {
 			"check":  check,
 			"pack":   func() error { return pipe.Pack("/workspace", os.Stdout) },
 			"unpack": func() error { return pipe.Unpack("/workspace", os.Stdin) },
+			"sums":   func() error { return pipe.Sums("/w", os.Stdout) },
+			"room":   func() error { return pipe.Room("/w", os.Stdout) },
 		}[os.Args[1]]
 	}
 	if run == nil {
