@@ -11,17 +11,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/shubham-sri/agentos/internal/config"
 	"github.com/shubham-sri/agentos/internal/gateway"
+	"github.com/shubham-sri/agentos/internal/remote"
 	"github.com/shubham-sri/agentos/internal/store"
 )
 
@@ -100,6 +103,7 @@ func Handler(ctx context.Context, token string, sb *config.Sandbox, st *store.St
 		"GET /v1/stream": s.stream, "GET /v1/agents/{agent}/stream": s.stream, "GET /v1/log": s.log,
 		"GET /v1/status": s.status, "POST /v1/messages": s.message, "POST /v1/goal": s.goal,
 		"POST /v1/approvals/{id}": s.decide, "POST /v1/stop": s.stop, "POST /v1/resume": s.resume, "GET /v1/snapshots": s.snapshots,
+		"GET /v1/agents/{agent}/card": s.card, "GET /v1/cards": s.cards,
 	} {
 		mux.HandleFunc(pattern, s.guarded(h))
 	}
@@ -304,6 +308,36 @@ func (s *server) resume(w http.ResponseWriter, r *http.Request) {
 func (s *server) snapshots(w http.ResponseWriter, _ *http.Request) {
 	list, err := s.ctl.Snapshots()
 	reply(w, list, err)
+}
+
+func (s *server) card(w http.ResponseWriter, r *http.Request) {
+	for _, a := range s.sb.Agents {
+		if a.Name == r.PathValue("agent") && slices.Contains(s.sb.Serve.Agents, a.Name) {
+			reply(w, remote.Card(s.sb.Serve, a), nil)
+			return
+		}
+	}
+	http.Error(w, "no such agent under [serve]", http.StatusNotFound)
+}
+
+func (s *server) cards(w http.ResponseWriter, r *http.Request) {
+	if r.FormValue("format") == "toml" {
+		text, err := remote.CardsTOML(s.sb)
+		if err != nil {
+			reply(w, nil, err)
+			return
+		}
+		w.Header().Set("Content-Type", "application/toml")
+		io.WriteString(w, text)
+		return
+	}
+	cards := []any{}
+	for _, a := range s.sb.Agents {
+		if slices.Contains(s.sb.Serve.Agents, a.Name) {
+			cards = append(cards, remote.Card(s.sb.Serve, a))
+		}
+	}
+	reply(w, cards, nil)
 }
 
 // message and goal do what "agentos send" and "agentos goal set" do.

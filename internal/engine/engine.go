@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ import (
 	"github.com/shubham-sri/agentos/internal/pipe"
 	"github.com/shubham-sri/agentos/internal/podman"
 	"github.com/shubham-sri/agentos/internal/project"
+	"github.com/shubham-sri/agentos/internal/remote"
 	"github.com/shubham-sri/agentos/internal/store"
 )
 
@@ -419,6 +421,7 @@ type runner struct {
 	opt                   Options
 	keys                  map[string]string // by provider; held by this process only
 	hub                   *gateway.Hub
+	tokens, peerKeys      map[string]string // by caller, and by peer
 	alerts                alerter
 
 	guard *guard.Panel // of this round
@@ -458,6 +461,15 @@ func (r *runner) prepare(ctx context.Context) (err error) {
 			if err := key("guard "+g.Name, g.Provider); err != nil {
 				return err
 			}
+		}
+	}
+	if r.tokens, err = sb.Serve.Tokens(); err != nil {
+		return err
+	}
+	r.peerKeys = map[string]string{}
+	for _, p := range sb.Peers {
+		if r.peerKeys[p.Name] = os.Getenv(p.KeyEnv); p.KeyEnv != "" && r.peerKeys[p.Name] == "" {
+			return fmt.Errorf("peers.%s: needs its token in the environment variable %s", p.Name, p.KeyEnv)
 		}
 	}
 	if r.alerts, err = newAlerter(sb, r.opt, r.out); err != nil {
@@ -515,6 +527,7 @@ func (r *runner) round(ctx context.Context) (*store.Stop, error) {
 	if err := errors.Join(r.store.Recover(), r.store.ExpireCode()); err != nil {
 		return nil, err
 	}
+	started := time.Now()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	saved := make(chan struct{})
@@ -556,6 +569,28 @@ func (r *runner) round(ctx context.Context) (*store.Stop, error) {
 	})
 	var reading sync.WaitGroup
 	reading.Go(func() { r.readMessages(ctx) })
+	border := &remote.Border{Sandbox: r.sb, Store: r.store, Guard: r.guard, Tokens: r.tokens, Keys: r.peerKeys, Held: r.alerts.send, Shut: r.shut.Load,
+		Log: func(agent, text string) {
+			if agent == "" {
+				r.out.Line("kernel", text)
+			} else {
+				r.event(agent, "message", text)
+			}
+		}}
+	l, err := border.Listen()
+	if err != nil {
+		cancel()
+		reading.Wait()
+		return nil, fmt.Errorf("serve.listen: %w", err)
+	}
+	if l != nil {
+		r.out.Line("kernel", "others can reach "+strings.Join(r.sb.Serve.Agents, ", ")+" at "+r.sb.Serve.URL)
+	}
+	reading.Go(func() {
+		if err := border.Run(ctx, l); err != nil && ctx.Err() == nil {
+			r.out.Line("kernel", "others can no longer reach this sandbox: "+err.Error())
+		}
+	})
 	errs := make([]error, len(r.sb.Agents))
 	var wg sync.WaitGroup
 	for i, a := range r.sb.Agents {
@@ -566,6 +601,7 @@ func (r *runner) round(ctx context.Context) (*store.Stop, error) {
 		})
 	}
 	wg.Wait()
+	r.sendLast(ctx, border, started)
 	r.mu.Lock()
 	r.stop = nil
 	stopped := r.halted
@@ -579,6 +615,31 @@ func (r *runner) round(ctx context.Context) (*store.Stop, error) {
 		return stopped, nil
 	}
 	return nil, errors.Join(errs...)
+}
+
+// sendLast gives messages to agents elsewhere a moment to leave after the last agent
+// ends, and callers a moment to pick up their answers.
+func (r *runner) sendLast(ctx context.Context, b *remote.Border, started time.Time) {
+	for end := time.Now().Add(10 * time.Second); time.Now().Before(end) && ctx.Err() == nil && !r.shut.Load(); time.Sleep(100 * time.Millisecond) {
+		left := b.Uncollected(started) + r.toCallers()
+		for _, p := range r.sb.Peers {
+			n, _ := r.store.Pending(p.Name)
+			left += n
+		}
+		if left == 0 {
+			return
+		}
+	}
+}
+
+// peers is what an agent is told about those elsewhere that it may message.
+func (r *runner) peers(a config.Agent) (out []gateway.Peer) {
+	for _, p := range r.sb.Peers {
+		if slices.Contains(a.Access.CanMessage, p.Name) {
+			out = append(out, gateway.Peer{Name: p.Name, Description: p.Description})
+		}
+	}
+	return out
 }
 
 // goal is what an agent works towards, in one text.
@@ -685,6 +746,25 @@ func (r *runner) gated(h http.Handler) http.Handler {
 	})
 }
 
+// failTasks ends requests that an agent left unanswered, once its last message is through.
+func (r *runner) failTasks(agent string) error {
+	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if r.toCallers() == 0 {
+			break
+		}
+	}
+	return r.store.FailTasks(agent)
+}
+
+// toCallers counts messages to callers that are not dealt with.
+func (r *runner) toCallers() (left int) {
+	for name := range r.tokens {
+		n, _ := r.store.Pending(name)
+		left += n
+	}
+	return left
+}
+
 // newName is unique per run: after a crash, an old container may still be on its way out.
 func (r *runner) newName(who string) string {
 	return fmt.Sprintf("agentos.%s.%s.%s", r.sb.Name, who, strings.ToLower(rand.Text()[:8]))
@@ -766,7 +846,7 @@ func (r *runner) run(ctx context.Context, a config.Agent) error {
 			r.out.Line(a.Name+" to you", text)
 			r.save(a.Name, "message", "to you: "+text)
 		},
-		gateway.Extras{Guard: r.guard, Code: r.codeFor(ctx, a), Held: r.alerts.send})
+		gateway.Extras{Guard: r.guard, Code: r.codeFor(ctx, a), Peers: r.peers(a), Held: r.alerts.send})
 	proxy := gateway.Proxy(a.Access, handler, func(f string, v ...any) { r.event(a.Name, "network", fmt.Sprintf(f, v...)) },
 		func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: a.Name, Content: addr}) })
 	k, shut, err := r.openPipe(ctx, name+".pipe", handler, proxy)
@@ -831,7 +911,8 @@ func (r *runner) run(ctx context.Context, a config.Agent) error {
 		return err
 	}
 	r.event(a.Name, "kernel", "finished")
-	return r.store.Finish(a.Name) // a clean exit means its last message was handled
+	// A clean exit means its last message was handled, and no more answers will come.
+	return errors.Join(r.store.Finish(a.Name), r.failTasks(a.Name))
 }
 
 // copyLines splits output into lines. Very long lines come in pieces, so an agent

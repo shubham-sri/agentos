@@ -72,7 +72,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + controlSchema); err != nil {
+	if _, err := db.Exec(schema + controlSchema + taskSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
@@ -313,6 +313,12 @@ func (s *Store) Receive(ctx context.Context, agent string, humanOnly bool, wait 
 func (s *Store) Finish(agent string) error {
 	_, err := s.db.Exec("UPDATE messages SET status='done' WHERE recipient=? AND status='delivered'", agent)
 	return err
+}
+
+// Pending counts messages that someone has yet to finish with.
+func (s *Store) Pending(recipient string) (n int, err error) {
+	err = s.db.QueryRow("SELECT count(*) FROM messages WHERE recipient=? AND status!='done'", recipient).Scan(&n)
+	return n, err
 }
 
 // Requeue puts back one message that could not be handed over.

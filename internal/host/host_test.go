@@ -53,7 +53,7 @@ func do(t *testing.T, method, url, body string, change func(*http.Request)) *htt
 func TestOnlyTheHumanGetsIn(t *testing.T) {
 	s, st, _ := setup(t)
 	for _, path := range []string{"/v1/stream", "/v1/agents/a/stream", "/v1/log", "/v1/status", "POST /v1/messages", "POST /v1/goal",
-		"POST /v1/approvals/1", "POST /v1/stop", "POST /v1/resume", "/v1/snapshots"} {
+		"POST /v1/approvals/1", "POST /v1/stop", "POST /v1/resume", "/v1/snapshots", "/v1/cards", "/v1/agents/a/card"} {
 		method := "GET"
 		if p, ok := strings.CutPrefix(path, "POST "); ok {
 			method, path = "POST", p

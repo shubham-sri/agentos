@@ -55,6 +55,14 @@ const usage = `AgentOS runs AI agents in locked containers.
   agentos resume [snapshot|latest] [--goal "text"]
                       go on after a stop, or go back to an older snapshot
 
+  agentos cards [--toml]
+                      show the cards of the agents under [serve], for others to use
+  agentos peers       show the agents elsewhere that yours may message
+  agentos peers add <address> --name <name> [--key-env VAR] [--ca-file file]
+                      read an agent's card and add it to sandbox.toml
+  agentos peers approve <name> [--card <sha256>]
+                      look at a card that changed, then accept it
+
   agentos simulate [--port 7090]
                       run a pretend model provider, to try things without a real key
   agentos version
@@ -83,8 +91,8 @@ func command(ctx context.Context, args []string) error {
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	file := fs.String("f", config.FileName, "sandbox file")
-	var template, to, priority, agent, newGoal string
-	var follow, exitOnStop bool
+	var template, to, priority, agent, newGoal, name, keyEnv, caFile, card string
+	var follow, exitOnStop, asTOML bool
 	var port int
 	switch args[0] {
 	case "init":
@@ -94,6 +102,13 @@ func command(ctx context.Context, args []string) error {
 		fs.StringVar(&priority, "priority", "normal", "low, normal, high or urgent")
 	case "run":
 		fs.BoolVar(&exitOnStop, "exit-on-stop", false, "exit after an emergency stop instead of waiting to be resumed")
+	case "cards":
+		fs.BoolVar(&asTOML, "toml", false, "as entries for someone else's sandbox.toml")
+	case "peers":
+		fs.StringVar(&name, "name", "", "what your agents call it")
+		fs.StringVar(&keyEnv, "key-env", "", "environment variable with the token it gave you")
+		fs.StringVar(&caFile, "ca-file", "", "certificate to trust, if it is not a public one")
+		fs.StringVar(&card, "card", "", "fingerprint of the card you accept")
 	case "resume":
 		fs.StringVar(&newGoal, "goal", "", "give the sandbox a new goal")
 	case "goal":
@@ -130,10 +145,14 @@ func command(ctx context.Context, args []string) error {
 		"approve":   func(_ *config.Sandbox, st *store.Store) error { return decide(st, rest, true) },
 		"refuse":    func(_ *config.Sandbox, st *store.Store) error { return decide(st, rest, false) },
 		"access":    func(sb *config.Sandbox, st *store.Store) error { return access(sb, st, rest) },
+		"peers": func(sb *config.Sandbox, st *store.Store) error {
+			return peers(ctx, sb, st, out, *file, rest, config.Peer{Name: name, KeyEnv: keyEnv, CAFile: caFile, CardSHA256: card})
+		},
+		"cards":     func(sb *config.Sandbox, _ *store.Store) error { return cards(sb, asTOML) },
 		"snapshots": func(sb *config.Sandbox, _ *store.Store) error { return snapshots(sb, out) },
 		"status":    func(sb *config.Sandbox, st *store.Store) error { return status(ctx, sb, st, out) },
 	}[args[0]]
-	if len(rest) > 0 && !slices.Contains([]string{"send", "goal", "approve", "refuse", "access", "resume"}, args[0]) {
+	if len(rest) > 0 && !slices.Contains([]string{"send", "goal", "approve", "refuse", "access", "resume", "peers"}, args[0]) {
 		return fmt.Errorf("unexpected argument %q", rest[0])
 	}
 	if args[0] == "simulate" {

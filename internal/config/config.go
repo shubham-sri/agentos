@@ -77,6 +77,8 @@ type Sandbox struct {
 	Providers map[string]Provider
 	Guards    []Guard
 	Notify    Notify
+	Serve     Serve
+	Peers     []Peer
 }
 
 // StateDir holds everything AgentOS keeps between runs.
@@ -171,6 +173,8 @@ type rawFile struct {
 	Guard     *rawGuard              `toml:"guard"`
 	Guards    []rawGuard             `toml:"guards"`
 	Notify    rawNotify              `toml:"notify"`
+	Serve     *rawServe              `toml:"serve"`
+	Peers     []rawPeer              `toml:"peers"`
 }
 
 func unknownKeys(md toml.MetaData, prefix string) error {
@@ -231,6 +235,13 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	if sb.Peers, err = buildPeers(raw.Peers, names, root); err != nil {
+		return nil, err
+	}
+	var peers []string
+	for _, p := range sb.Peers {
+		peers = append(peers, p.Name)
+	}
 	for _, name := range names {
 		r, where := raw.Agents[name], "agents."+name
 		if err := checkName(where, name); err != nil {
@@ -258,7 +269,7 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		if err != nil {
 			return nil, err
 		}
-		if access.CanMessage, err = recipients(access.CanMessage, name, names); err != nil {
+		if access.CanMessage, err = recipients(access.CanMessage, name, names, peers); err != nil {
 			return nil, fmt.Errorf("%s.access.can_message: %w", where, err)
 		}
 		a := Agent{Name: name, Goal: r.Goal, Code: code, Command: r.Command, Image: r.Image, Env: r.Env, Access: access,
@@ -267,6 +278,9 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 			return nil, fmt.Errorf("%s.%w", where, err)
 		}
 		sb.Agents = append(sb.Agents, a)
+	}
+	if err := buildServe(raw.Serve, sb); err != nil {
+		return nil, err
 	}
 	if err := buildGuards(raw.Guard, raw.Guards, sb); err != nil {
 		return nil, err
@@ -292,7 +306,8 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 	return sb, nil
 }
 
-func recipients(list []string, self string, all []string) (out []string, err error) {
+// recipients expands "*" to every agent here. Peers are named one by one, always.
+func recipients(list []string, self string, all, peers []string) (out []string, err error) {
 	for _, to := range list {
 		switch {
 		case to == "*":
@@ -303,8 +318,8 @@ func recipients(list []string, self string, all []string) (out []string, err err
 			}
 		case to == self:
 			return nil, errors.New("an agent cannot message itself")
-		case !slices.Contains(all, to):
-			return nil, fmt.Errorf("there is no agent named %q", to)
+		case !slices.Contains(all, to) && !slices.Contains(peers, to):
+			return nil, fmt.Errorf("there is no agent or peer named %q", to)
 		default:
 			out = append(out, to)
 		}
