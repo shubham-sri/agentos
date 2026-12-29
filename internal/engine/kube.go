@@ -333,17 +333,20 @@ func (r *runner) runPod(ctx context.Context, a config.Agent, name string, api, p
 		return 0, err
 	}
 	defer shut()
+	ended := func(p podState) bool { return p.container("agent").State.Terminated != nil }
 	live, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go func() { // without its kernel, an agent must not go on
 		select {
 		case <-conn.Done():
-			cancel()
+			// Kubernetes also ends the pipe once the agent is finished, so look first.
+			if _, err := k.until(live, name, 5*time.Second, ended); err != nil {
+				cancel()
+			}
 		case <-live.Done():
 		}
 	}()
 	defer context.AfterFunc(live, func() { k.remove(name) })()
-	ended := func(p podState) bool { return p.container("agent").State.Terminated != nil }
 	p, err := k.until(live, name, 5*time.Minute, func(p podState) bool { return up("agent")(p) || ended(p) })
 	if err != nil {
 		return 0, err
