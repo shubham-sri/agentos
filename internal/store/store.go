@@ -72,7 +72,11 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema + controlSchema + taskSchema); err != nil {
+	_, err = db.Exec(schema + controlSchema + taskSchema + outsideSchema)
+	if err == nil {
+		err = migrate(db)
+	}
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
@@ -231,13 +235,21 @@ type Message struct {
 	Text     string `json:"text"`
 	SentAt   string `json:"sent_at"`
 	To       string `json:"-"`
+	Outside  bool   `json:"outside_content"` // may carry text from outside the sandbox; set by the kernel
 }
 
-// Send queues a message. Messages to the user go to the inbox.
+// Send queues a message. Messages to the user go to the inbox. What a marked agent
+// sends is marked, whatever m says.
 func (s *Store) Send(m Message) (id int64, err error) {
+	id, _, err = s.Post(m)
+	return id, err
+}
+
+// Post is Send, and also reports whether the message was marked.
+func (s *Store) Post(m Message) (id int64, outside bool, err error) {
 	p, ok := Priorities[m.Priority]
 	if !ok {
-		return 0, fmt.Errorf("unknown priority %q", m.Priority)
+		return 0, false, fmt.Errorf("unknown priority %q", m.Priority)
 	}
 	err = s.tx(func(t *sql.Tx) error {
 		if m.Source != Human {
@@ -249,12 +261,17 @@ func (s *Store) Send(m Message) (id int64, err error) {
 				return ErrQueueFull
 			}
 		}
+		if m.Source != Human && !m.Outside {
+			if m.Outside, err = marked(t, m.From); err != nil {
+				return err
+			}
+		}
 		status := "queued"
 		if m.To == User {
 			status = "done" // nothing collects these one by one
 		}
-		r, err := t.Exec("INSERT INTO messages(at,source,sender,recipient,kind,priority,text,status) VALUES(?,?,?,?,'message',?,?,?)",
-			now(), m.Source, m.From, m.To, p, m.Text, status)
+		r, err := t.Exec("INSERT INTO messages(at,source,sender,recipient,kind,priority,text,status,outside) VALUES(?,?,?,?,'message',?,?,?,?)",
+			now(), m.Source, m.From, m.To, p, m.Text, status, m.Outside)
 		if err != nil {
 			return err
 		}
@@ -263,15 +280,15 @@ func (s *Store) Send(m Message) (id int64, err error) {
 		}
 		return err
 	})
-	return id, err
+	return id, m.Outside, err
 }
 
-const messageCols = "id, at, source, sender, recipient, kind, priority, text"
+const messageCols = "id, at, source, sender, recipient, kind, priority, text, outside"
 
 func scanMessage(scan func(...any) error) (m Message, err error) {
 	var at int64
 	var p int
-	err = scan(&m.ID, &at, &m.Source, &m.From, &m.To, &m.Kind, &p, &m.Text)
+	err = scan(&m.ID, &at, &m.Source, &m.From, &m.To, &m.Kind, &p, &m.Text, &m.Outside)
 	m.Priority, m.SentAt = priorityName(p), time.UnixMilli(at).UTC().Format(time.RFC3339)
 	return m, err
 }
@@ -377,7 +394,7 @@ type Event struct {
 	ID    int64
 	At    time.Time
 	Agent string
-	Kind  string // output, message, network, model, code, goal, guard or kernel
+	Kind  string // output, message, network, model, code, goal, guard, outside or kernel
 	Text  string
 }
 

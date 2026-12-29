@@ -339,7 +339,7 @@ func (l *link) answer(t store.Task, state, text string) {
 	what := "from " + t.Remote + ": " + clip(text, 200)
 	switch {
 	case d.Action == "ask":
-		id, err := l.Store.Hold(store.Approval{Agent: t.Remote, Kind: "message", To: t.Agent, Priority: "normal", Text: text, Guard: d.Guard, Reason: d.Reason})
+		id, err := l.Store.Hold(store.Approval{Agent: t.Remote, Kind: "message", To: t.Agent, Priority: "normal", Text: text, Outside: true, Guard: d.Guard, Reason: d.Reason})
 		if err != nil {
 			l.Log(t.Agent, "internal error: "+err.Error())
 			return // tried again at the next poll

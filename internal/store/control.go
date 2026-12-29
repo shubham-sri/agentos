@@ -95,39 +95,47 @@ type Approval struct {
 	ID       int64     `json:"id"`
 	At       time.Time `json:"at"`
 	Agent    string    `json:"agent"`
-	Kind     string    `json:"kind"` // message | code
-	To       string    `json:"to"`   // the recipient, or the language of the code
+	Kind     string    `json:"kind"` // message | code | host
+	To       string    `json:"to"`   // the recipient, the language of the code, or host:port
 	Priority string    `json:"priority"`
 	Text     string    `json:"text"`
 	Guard    string    `json:"guard"`
 	Reason   string    `json:"reason"`
-	Status   string    `json:"status"` // waiting | approved | refused | done | expired
+	Status   string    `json:"status"`          // waiting | approved | refused | done | expired
+	Outside  bool      `json:"outside_content"` // the agent was marked when it asked
 }
 
 func (s *Store) Hold(a Approval) (id int64, err error) {
-	err = s.tx(func(t *sql.Tx) error {
-		var n int
-		if err := t.QueryRow("SELECT count(*) FROM approvals WHERE agent=? AND status='waiting'", a.Agent).Scan(&n); err != nil {
-			return err
-		}
-		if n >= maxWaiting {
-			return ErrTooManyHeld
-		}
-		r, err := t.Exec("INSERT INTO approvals(at,agent,kind,recipient,priority,text,guard,reason) VALUES(?,?,?,?,?,?,?,?)",
-			now(), a.Agent, a.Kind, a.To, a.Priority, a.Text, a.Guard, a.Reason)
-		if err == nil {
-			id, err = r.LastInsertId()
-		}
-		return err
-	})
+	err = s.tx(func(t *sql.Tx) error { id, err = hold(t, a); return err })
 	return id, err
 }
 
-const approvalCols = "SELECT id, at, agent, kind, recipient, priority, text, guard, reason, status FROM approvals "
+func hold(t *sql.Tx, a Approval) (id int64, err error) {
+	var n int
+	if err := t.QueryRow("SELECT count(*) FROM approvals WHERE agent=? AND status='waiting'", a.Agent).Scan(&n); err != nil {
+		return 0, err
+	}
+	if n >= maxWaiting {
+		return 0, ErrTooManyHeld
+	}
+	if !a.Outside {
+		if a.Outside, err = marked(t, a.Agent); err != nil {
+			return 0, err
+		}
+	}
+	r, err := t.Exec("INSERT INTO approvals(at,agent,kind,recipient,priority,text,guard,reason,outside) VALUES(?,?,?,?,?,?,?,?,?)",
+		now(), a.Agent, a.Kind, a.To, a.Priority, a.Text, a.Guard, a.Reason, a.Outside)
+	if err != nil {
+		return 0, err
+	}
+	return r.LastInsertId()
+}
+
+const approvalCols = "SELECT id, at, agent, kind, recipient, priority, text, guard, reason, status, outside FROM approvals "
 
 func scanApproval(scan func(...any) error) (a Approval, err error) {
 	var at int64
-	err = scan(&a.ID, &at, &a.Agent, &a.Kind, &a.To, &a.Priority, &a.Text, &a.Guard, &a.Reason, &a.Status)
+	err = scan(&a.ID, &at, &a.Agent, &a.Kind, &a.To, &a.Priority, &a.Text, &a.Guard, &a.Reason, &a.Status, &a.Outside)
 	a.At = time.UnixMilli(at)
 	return a, err
 }
@@ -153,22 +161,30 @@ func (s *Store) Approval(id int64) (Approval, error) {
 	return scanApproval(s.db.QueryRow(approvalCols+"WHERE id=?", id).Scan)
 }
 
-// Decide records the human's answer. An approved message is delivered at once.
+// Decide records the human's answer. An approved message is delivered at once. Its
+// recipient, or an approved host, is no longer new to that agent.
 func (s *Store) Decide(id int64, approve bool) (a Approval, err error) {
 	err = s.tx(func(t *sql.Tx) error {
 		status := "refused"
 		if approve {
 			status = "approved"
 		}
-		a, err = scanApproval(t.QueryRow("UPDATE approvals SET status=? WHERE id=? AND status='waiting' RETURNING id, at, agent, kind, recipient, priority, text, guard, reason, status", status, id).Scan)
+		a, err = scanApproval(t.QueryRow("UPDATE approvals SET status=? WHERE id=? AND status='waiting' RETURNING id, at, agent, kind, recipient, priority, text, guard, reason, status, outside", status, id).Scan)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("nothing with number %d is waiting", id)
 		}
-		if err != nil || !approve || a.Kind != "message" {
+		if err != nil || !approve || a.Kind == "code" {
 			return err
 		}
-		if _, err := t.Exec("INSERT INTO messages(at,source,sender,recipient,kind,priority,text) VALUES(?,?,?,?,'message',?,?)",
-			now(), Agent, a.Agent, a.To, Priorities[a.Priority], a.Text); err != nil {
+		kind := ToHost
+		if a.Kind == "message" {
+			kind = ToAgent
+			if _, err := t.Exec("INSERT INTO messages(at,source,sender,recipient,kind,priority,text,outside) VALUES(?,?,?,?,'message',?,?,?)",
+				now(), Agent, a.Agent, a.To, Priorities[a.Priority], a.Text, a.Outside); err != nil {
+				return err
+			}
+		}
+		if err := addContact(t, a.Agent, kind, a.To); err != nil {
 			return err
 		}
 		_, err := t.Exec("UPDATE approvals SET status='done' WHERE id=?", id)
@@ -243,14 +259,25 @@ func (s *Store) Copy(path string) error {
 }
 
 // Restore brings back queues, saved state and goals from a copy. The log and the
-// record of what was spent stay as they are, so going back never hides either.
-func (s *Store) Restore(path string) error {
+// record of what was spent stay as they are, so going back never hides either. Marks
+// go back only for the agents in restored, whose files went back too. Others stay marked.
+func (s *Store) Restore(path string, restored ...string) error {
+	path, done, err := upToDate(path)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if _, err := s.db.Exec("ATTACH DATABASE ? AS old", path); err != nil {
 		return err
 	}
 	defer s.db.Exec("DETACH DATABASE old")
 	return s.tx(func(t *sql.Tx) error {
+		if err := unmark(t, restored); err != nil {
+			return err
+		}
 		for _, q := range []string{
+			"INSERT OR IGNORE INTO marks SELECT * FROM old.marks",
+			"DELETE FROM contacts", "INSERT INTO contacts SELECT * FROM old.contacts",
 			"DELETE FROM messages", "INSERT INTO messages SELECT * FROM old.messages",
 			"DELETE FROM unread", "INSERT INTO unread SELECT * FROM old.unread",
 			"DELETE FROM state", "INSERT INTO state SELECT * FROM old.state",
