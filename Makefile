@@ -1,4 +1,4 @@
-.PHONY: build pipes test e2e examples release
+.PHONY: build pipes test e2e e2e-microvm measure examples release
 PIPE = CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w"
 
 build: pipes
@@ -16,6 +16,14 @@ test: build
 # Real containers; needs a running Podman.
 e2e: build
 	AGENTOS_E2E=1 go test -count=1 -v ./internal/engine/
+
+# The same with every agent and all generated code in micro-VMs; needs libkrun.
+e2e-microvm: build
+	AGENTOS_E2E=1 AGENTOS_E2E_ISOLATION=microvm go test -count=1 -v -timeout 30m ./internal/engine/
+
+# Start time and memory of containers and micro-VMs; needs libkrun.
+measure: build
+	AGENTOS_MEASURE=1 go test -count=1 -v -run TestMeasureIsolation ./internal/engine/
 
 # Every example framework against a pretend provider. Downloads about 3 GB the first time.
 examples: build

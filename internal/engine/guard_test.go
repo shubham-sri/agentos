@@ -318,6 +318,9 @@ for u in ("https://example.com", "https://github.com", "http://127.0.0.1:7070/v1
     try: print("GOT", u, urllib.request.urlopen(u, timeout=20).status)
     except Exception as e: print("NO", u, e)
 """).output)
+print("OUTSIDE", agent.outside_content())
+try: print("BREACH", agent.run_code("python", "print(1)").output)
+except Exception as e: print("AGAIN", e)
 print("DONE net")''']
 code_execution={level='workspace+network',approval='never',allow_hosts=['example.com']}
 `)
@@ -325,5 +328,6 @@ code_execution={level='workspace+network',approval='never',allow_hosts=['example
 	if err != nil {
 		t.Error(err)
 	}
-	want(t, out, "GOT https://example.com 200", "NO https://github.com", "NO http://127.0.0.1:7070/v1/me", "code blocked connection to github.com:443", "DONE net")
+	want(t, out, "GOT https://example.com 200", "NO https://github.com", "NO http://127.0.0.1:7070/v1/me", "code blocked connection to github.com:443",
+		"OUTSIDE True", "AGAIN ", "DONE net") // what it read marks the agent, and by default a marked one runs no more code with network
 }
