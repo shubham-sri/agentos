@@ -37,10 +37,14 @@ esac`,
 func TestWatchdogEndsOnlyItsRun(t *testing.T) {
 	ended := pretend(t)
 	k := &kube{config.Kubernetes{Context: "ctx", Namespace: "ns"}, "s"}
-	leave, _, err := watchPipe("run1", "s", k)
+	leave, cmd, err := watchPipe("run1", "s", k)
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer func() { // before the pretend programs go, or it would turn to the real ones
+		cmd.Process.Kill()
+		cmd.Wait()
+	}()
 	leave.Close() // as when this process dies
 	waitUntil(t, "both to end", 8*time.Second, func() bool { return strings.Contains(ended(), "delete") })
 	time.Sleep(1500 * time.Millisecond)

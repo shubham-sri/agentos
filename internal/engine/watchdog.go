@@ -42,23 +42,23 @@ done
 // watch starts the watchdog. The function it returns sends it away, once every
 // container is known to be gone; without that call it does its work.
 func watch(run, sandbox string, k *kube) (dismiss func(), err error) {
-	in, wait, err := watchPipe(run, sandbox, k)
+	in, cmd, err := watchPipe(run, sandbox, k)
 	return func() {
 		io.WriteString(in, "done\n")
 		in.Close()
-		wait()
+		cmd.Wait()
 	}, err
 }
 
-func watchPipe(run, sandbox string, k *kube) (in io.WriteCloser, wait func() error, err error) {
+func watchPipe(run, sandbox string, k *kube) (in io.WriteCloser, cmd *exec.Cmd, err error) {
 	where := []string{"", ""}
 	if k != nil {
 		where = []string{k.Context, k.Namespace}
 	}
-	cmd := exec.Command("/bin/sh", append([]string{"-c", watchScript, "agentos-watchdog", run, sandbox}, where...)...)
+	cmd = exec.Command("/bin/sh", append([]string{"-c", watchScript, "agentos-watchdog", run, sandbox}, where...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // closing the terminal must not end it
 	if in, err = cmd.StdinPipe(); err != nil {
 		return nil, nil, err
 	}
-	return in, cmd.Wait, cmd.Start()
+	return in, cmd, cmd.Start()
 }
