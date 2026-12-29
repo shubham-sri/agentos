@@ -12,8 +12,9 @@ useful as code.
 - **Run it on your Linux system** and report what differs.
 - **Add a framework.** Most need only a small file in `internal/project/presets` and an
   example in `examples/frameworks`.
-- **Help design the guard.** It has to notice an agent drifting from its goal without
-  stopping good work. Open an issue with ideas or example cases.
+- **Measure the guard.** It has to notice an agent drifting from its goal without
+  stopping good work, and has only met a pretend model. Example cases are welcome.
+- **Connect other A2A software**, or a real Kubernetes cluster, and report what breaks.
 
 ## Working on the code
 
@@ -24,6 +25,9 @@ make test      # fast, no containers
 make e2e       # real containers
 make examples  # every framework; downloads about 3 GB the first time
 ```
+
+The Kubernetes test needs a throwaway cluster; [scripts/kind.sh](scripts/kind.sh) makes
+one and shows the command.
 
 Please open an issue before a large change. Keep each pull request to one thing, with a
 test that fails without it.
