@@ -294,6 +294,9 @@ level    = "isolated"     # off | isolated | workspace | workspace+network
 approval = "always"       # never | always | risky (when an llm or process guard says so)
 ```
 
+Where [micro-VMs](#micro-vms) work, this code runs in one. Otherwise it runs in a plain
+container, and `run` says so. `isolation = "microvm"` insists: without one, nothing starts.
+
 `isolated` sees nothing of the agent. `workspace` sees its files. `workspace+network` also
 reaches the `allow_hosts` listed here. Minimal agents start with `off`. Change it while
 running with `agentos access set main code_execution=off`.
@@ -342,13 +345,19 @@ context    = "my-cluster"                  # always named, never taken from kube
 namespace  = "agents"                      # must exist, and allow NET_ADMIN
 registry   = "registry.example.com/team"
 storage_gb = 1                             # of each workspace
+runtime_class = "kata"                     # optional: how the cluster runs these pods
 ```
+
+With a [runtime class](https://kubernetes.io/docs/concepts/containers/runtime-class/) for
+Kata Containers, each pod is a micro-VM. The cluster must have it installed, and refuses
+the pods if there is no class of that name. AgentOS has not been tried with Kata yet.
 
 Each pod switches its network off before the agent starts. AgentOS reaches it with
 `kubectl exec`, so the same rules apply as on your machine. The first container needs
 `NET_ADMIN` for that; the agent has no capabilities and no cluster account. Code from
-`run_code`, and guards, still run on your machine. `mounts`, `pids`, `env_from_host` and
-the workspace levels of `run_code` are refused; `storage_gb` replaces `workspace_mb`. Pods
+`run_code`, and guards, still run on your machine. `mounts`, `pids`, `env_from_host`,
+`isolation` of agents and the workspace levels of `run_code` are refused; `storage_gb`
+replaces `workspace_mb`. Pods
 cannot be frozen, so an emergency stop ends them first and then saves their files, and
 automatic snapshots are taken only before the agents start, which delays that a little.
 The volumes stay until you delete them.
@@ -381,6 +390,7 @@ cpus          = 1.0
 memory_mb     = 512
 pids          = 128
 tmp_mb        = 64
+isolation     = "container"        # or "microvm", see below
 workspace_mb  = 500                # size of /workspace; no limit if left out, see below
 env_from_host = ["MY_API_KEY"]     # the agent can read this value
 mounts        = ["./data:/data:ro"]
@@ -410,6 +420,59 @@ Where that is missing, `run` refuses to start. On a Mac, use `podman machine sto
 images and volumes, so workspaces you already have stay behind. On Linux, mount an XFS
 disk with `prjquota` and run `agentos` as root. Changing the limit keeps the files.
 
+## Micro-VMs
+
+A container shares the Linux kernel of the machine, so a flaw in that kernel could let an
+agent out. With `isolation = "microvm"` the agent gets a kernel of its own, in a small
+virtual machine inside the same locked container:
+
+```toml
+[agents.main.access]
+isolation = "microvm"          # container (default) | microvm
+[agents.main.code_execution]
+isolation = "microvm"          # left out: a micro-VM where they work, else a container
+```
+
+It needs `/dev/kvm`, `crun` 1.28 or later, and `libkrun` on the machine where Podman runs. On
+a Mac that is Podman's own Linux machine, on an M3 or later. `libkrun` is not installed
+there by default. AgentOS tries a micro-VM before it starts anything. If that fails and
+you asked for one, it says why and starts nothing.
+
+The network, `/workspace`, `workspace_mb`, `mounts`, the emergency stop, snapshots and the
+outside-content rules work the same. These things differ:
+
+- `memory_mb` is what the machine gets, at least 256. The container may use `tmp_mb` and
+  128 MB on top. A micro-VM keeps memory it has used until it ends.
+- `pids`, "no new privileges" and the system-call filter are set by a small program inside
+  the machine before the agent starts. An agent that broke its own kernel could undo them
+  there, but the container outside keeps its own.
+- `/dev/shm` can be written, within `memory_mb`.
+- The agent can read the settings of its container in `/.krun_config.json`, with the paths
+  of mounted folders on your machine and its own environment variables.
+- A program that listens on port 0, to be given any free port, cannot be reached. Use a
+  fixed port.
+- Data written through a memory map reaches `/workspace` when the program flushes it or
+  ends, or some seconds later. A snapshot can miss what was not flushed. Ordinary writes
+  are always in it.
+- Programs of guards run in plain containers.
+
+| 30 runs each, median | Start | Memory, idle Python |
+|---|---|---|
+| Container, 0.5 CPU, 256 MB | 0.03 s | 4 MB |
+| Micro-VM, 0.5 CPU, 256 MB | 3.4 s | 83 MB |
+| Container, 1 CPU, 512 MB (`run_code`) | 0.03 s | 4 MB |
+| Micro-VM, 1 CPU, 512 MB (`run_code`) | 1.7 s | 88 MB |
+
+Measured with `make measure` on an Apple M4, in a Fedora 44 container (`crun` 1.30, `libkrun`
+1.19.8) on Podman's Linux machine. That machine is itself virtual, which may make it
+slower than a Linux computer. Twice the CPU halves the start, which
+counts towards `timeout_sec` of `run_code`.
+
+**Without hardware virtualisation**, as on many cloud servers, gVisor may be an option
+later. AgentOS does not support it yet. In a short test (`runsc` 20261229) an agent
+reached AgentOS and nothing else, but only with `runsc`'s `network=host` setting. By default
+gVisor has a loopback of its own, so the agent cannot reach AgentOS.
+
 ## How it is contained
 
 Each agent container shares the network of a second, networkless "pipe" container, so
@@ -425,7 +488,7 @@ connects to is public, so an allowed name cannot lead to your own network.
 
 Limits to know about:
 
-- Containers share a Linux kernel. For code from strangers, add gVisor or a micro-VM.
+- Containers share a Linux kernel. For code from strangers, use a [micro-VM](#micro-vms).
 - HTTPS is not decrypted. An allowed host can receive anything the agent can read.
 - Programs that ignore `HTTP_PROXY` and `HTTPS_PROXY` cannot connect, even to allowed hosts.
 - `/workspace` has no size limit unless you set `workspace_mb`, which many machines cannot do.
@@ -463,6 +526,7 @@ Found a way out? Please report it privately, as [SECURITY.md](SECURITY.md) expla
 ```sh
 make test   # fast, no containers
 make e2e    # real containers, including agents that try to break out, pose as you or find your key
+make e2e-microvm  # the same in micro-VMs; needs libkrun
 make examples  # every example framework, against the pretend provider; downloads about 3 GB
 ```
 
