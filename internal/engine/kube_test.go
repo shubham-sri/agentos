@@ -3,6 +3,8 @@ package engine
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -118,4 +120,36 @@ registry='`+registry+`'
 		t.Error(err)
 	}
 	want(t, out, "NOTE before-stop STATE 1 GOAL stay calm", "DONE calm")
+}
+
+// Needs the same throwaway cluster.
+func TestKubernetesNothingRunsOnAfterKill(t *testing.T) {
+	cluster, registry := os.Getenv("AGENTOS_E2E_KUBE"), os.Getenv("AGENTOS_E2E_REGISTRY")
+	if cluster == "" {
+		t.Skip("set AGENTOS_E2E_KUBE to a context of a throwaway cluster, and AGENTOS_E2E_REGISTRY")
+	}
+	sb := setup(t, "e2e-kube-kill", agentThat("a", "forever", "")+`
+[kubernetes]
+context='`+cluster+`'
+namespace='agentos-test'
+registry='`+registry+`'
+`)
+	var out syncBuffer
+	defer func() { t.Log("\n" + out.String()) }()
+	cmd := exec.Command(os.Args[0], "-test.run=^TestVictimOfKill$", "-test.v")
+	cmd.Env = append(os.Environ(), "AGENTOS_TEST_VICTIM="+filepath.Join(sb.Root, config.FileName))
+	cmd.Stdout, cmd.Stderr = &out, &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+	waitUntil(t, "the agent", 3*time.Minute, func() bool { return strings.Contains(out.String(), "[a] UP") })
+	if l, err := savedStates(sb); err != nil || len(l) != 1 || !l[0].Auto || l[0].Files["a"] == "" {
+		t.Errorf("no snapshot from before the start: %+v %v", l, err)
+	}
+	cmd.Process.Kill()
+	waitUntil(t, "its pod to go", 10*time.Second, func() bool {
+		pods, err := kubeOf(sb).pods(t.Context())
+		return err == nil && len(pods) == 0
+	})
 }

@@ -34,6 +34,7 @@ type Access struct {
 	MemoryMB    int
 	PIDs        int
 	TmpMB       int
+	WorkspaceMB int // 0: no limit
 	EnvFromHost []string
 	Mounts      []Mount
 	CanMessage  []string // other agents by name; "*" is already expanded
@@ -73,6 +74,7 @@ type Agent struct {
 
 	Description   string // shown to others in the agent's card
 	CodeExecution CodeExecution
+	AfterOutside  AfterOutside
 }
 
 type Sandbox struct {
@@ -85,6 +87,7 @@ type Sandbox struct {
 	Notify    Notify
 	Serve     Serve
 	Peers     []Peer
+	Snapshots Snapshots
 
 	Kubernetes *Kubernetes // nil: agents run in Podman on this machine
 }
@@ -127,6 +130,7 @@ type rawAccess struct {
 	MemoryMB    *int      `toml:"memory_mb"`
 	PIDs        *int      `toml:"pids"`
 	TmpMB       *int      `toml:"tmp_mb"`
+	WorkspaceMB *int      `toml:"workspace_mb"`
 	EnvFromHost []string  `toml:"env_from_host"`
 	Mounts      []string  `toml:"mounts"`
 	CanMessage  *[]string `toml:"can_message"`
@@ -177,6 +181,7 @@ type rawFile struct {
 		Description   string        `toml:"description"`
 		CodeExecution rawCode       `toml:"code_execution"`
 		Guard         rawAgentGuard `toml:"guard"`
+		AfterOutside  rawOutside    `toml:"after_outside_content"`
 	} `toml:"agents"`
 	Providers map[string]rawProvider `toml:"providers"`
 	Guard     *rawGuard              `toml:"guard"`
@@ -184,6 +189,7 @@ type rawFile struct {
 	Notify    rawNotify              `toml:"notify"`
 	Serve     *rawServe              `toml:"serve"`
 	Peers     []rawPeer              `toml:"peers"`
+	Snapshots rawSnapshots           `toml:"snapshots"`
 
 	Kubernetes *rawKubernetes `toml:"kubernetes"`
 }
@@ -220,9 +226,9 @@ func checkName(where, name string) error {
 }
 
 func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
-	// Keys inside access are checked by rawAccess, and reported here as undecoded.
+	// Keys inside these two are checked where they are read, and reported here as undecoded.
 	for _, k := range md.Undecoded() {
-		if len(k) >= 3 && k[0] == "agents" && k[2] == "access" {
+		if len(k) >= 3 && k[0] == "agents" && (k[2] == "access" || k[2] == "after_outside_content") {
 			continue
 		}
 		return nil, fmt.Errorf("%s: unknown setting", k)
@@ -285,6 +291,9 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		}
 		a := Agent{Name: name, Goal: r.Goal, Code: code, Command: r.Command, Image: r.Image, Env: r.Env, Access: access,
 			DefaultProvider: r.DefaultProvider, AllowProviderTools: r.AllowProviderTools, Framework: r.Framework, Description: r.Description}
+		if a.AfterOutside, err = buildOutside(r.AfterOutside, where+".after_outside_content"); err != nil {
+			return nil, err
+		}
 		if err := a.setModels(r.Models, r.MaxSpendUSD, sb.Providers); err != nil {
 			return nil, fmt.Errorf("%s.%w", where, err)
 		}
@@ -312,6 +321,9 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		}
 	}
 	if sb.Notify, err = buildNotify(raw.Notify); err != nil {
+		return nil, err
+	}
+	if sb.Snapshots, err = buildSnapshots(raw.Snapshots); err != nil {
 		return nil, err
 	}
 	if err := buildKubernetes(raw, sb); err != nil {
@@ -394,6 +406,11 @@ func buildAccess(r rawAccess, root, where string) (Access, error) {
 	}
 	if a.Isolation == "microvm" && a.CPUs > 16 {
 		return a, fmt.Errorf("%s.cpus: a micro-VM has at most 16", where)
+	}
+	if r.WorkspaceMB != nil {
+		if a.WorkspaceMB = *r.WorkspaceMB; a.WorkspaceMB < 1 {
+			return a, fmt.Errorf("%s.workspace_mb: must be at least 1; leave it out for no limit", where)
+		}
 	}
 	for _, k := range r.EnvFromHost {
 		if !envRE.MatchString(k) {

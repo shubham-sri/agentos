@@ -47,12 +47,13 @@ function state(text, off) { $("state").textContent = text; $("state").className 
 
 let show = "all";
 const items = $("items"), feed = $("feed");
-function add(at, agent, cls, head, body, quiet) {
+function add(at, agent, cls, head, body, quiet, outside) {
   const li = el("li", cls), main = el("div");
   li.at = at; li.agent = agent; li.quiet = quiet;
   const t = el("time", "", new Date(at).toLocaleTimeString([], { hour12: false }));
   const h = el("div", "head");
   for (const [i, part] of head.entries()) h.append(i % 2 ? document.createTextNode(part) : el("b", "", part));
+  if (outside) h.append(el("span", "mark", "Outside content"));
   li.text = el("div", "body", body);
   main.append(h, li.text);
   li.append(t, main);
@@ -76,8 +77,10 @@ function filter(li) { li.hidden = show === "details" ? !li.quiet : li.quiet || (
 function log(_, e) {
   let m;
   if (e.kind === "message" && (m = /^from you \((\w+)\): ([^]*)/.exec(e.text))) add(e.at, e.agent, "box you", ["You", " to ", e.agent, m[1] === "normal" ? "" : `, ${m[1]} priority`], m[2]);
-  else if (e.kind === "message" && (m = /^to you: ([^]*)/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " to ", "you"], m[1]);
-  else if (e.kind === "message" && (m = /^to (\S+) \((\w+)\): ([^]*)/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " to ", m[1], m[2] === "normal" ? "" : `, ${m[2]} priority`], m[3]);
+  else if (e.kind === "message" && (m = /^to you( \(outside content\))?: ([^]*)/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " to ", "you"], m[2], false, m[1]);
+  else if (e.kind === "message" && (m = /^to (\S+) \((\w+)(, outside content)?\): ([^]*)/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " to ", m[1], m[2] === "normal" ? "" : `, ${m[2]} priority`], m[4], false, m[3]);
+  else if (e.kind === "outside") add(e.at, e.agent, "box outside", [e.agent, " and outside content"], e.text);
+  else if (e.kind === "network" && (m = /^held a connection to (\S+) until/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " wants to connect to ", m[1]], "Held until you decide.");
   else if (/^(refused|blocked)/.test(e.text) && e.kind !== "output") add(e.at, e.agent, "box refused", [e.agent, " was stopped by AgentOS"], e.text);
   else if (e.kind === "message" && (m = /^held a message to (\S+)/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " wants to message ", m[1]], "Held until you decide.");
   else if (e.kind === "code") add(e.at, e.agent, "box", [e.agent, " and code"], e.text);
@@ -147,8 +150,10 @@ function approvals(list) {
   held = now;
   keep(() => { $("approvals").hidden = !list.length; $("approvals").replaceChildren(...list.map(a => {
     const box = el("article"), row = el("div", "row");
-    box.append(el("h2", "", a.kind === "code" ? `${a.agent} wants to run ${a.to} code` : `${a.agent} wants to message ${a.to}`));
-    if (a.reason) box.append(el("p", "", `Guard ${a.guard}: ${a.reason}`));
+    box.append(el("h2", "", { code: `${a.agent} wants to run ${a.to} code`, host: `${a.agent} wants to connect to ${a.to}` }[a.kind] ?? `${a.agent} wants to message ${a.to}`));
+    if (a.outside_content) box.append(el("p", "", `${a.agent} may have read text from outside, and may be doing what that text said.`));
+    if (a.reason) box.append(el("p", "", a.guard ? `Guard ${a.guard}: ${a.reason}` : `Why you are asked: ${a.reason}`));
+    if (a.kind !== "code") box.append(el("p", "", `If you approve, ${a.agent} may ${a.kind === "host" ? "connect to" : "message"} ${a.to} from now on.`));
     box.append(el("pre", "", a.text));
     for (const [text, approve] of [["Approve", true], ["Refuse", false]]) {
       const b = el("button", approve ? "main" : "", text);
@@ -211,6 +216,7 @@ async function refresh() {
     row("Runs code", { off: "no", isolated: "alone in a box", workspace: "with its files", "workspace+network": "with its files and some internet" }[a.code_execution]);
     row("Models", a.models.join(", ") || "none");
     row("Messages", ["you", ...a.can_message ?? []].join(", "));
+    row("Outside content", a.outside_content ? `yes: ${a.outside_content.reason}` : "none yet");
     if (a.framework) row("Framework", a.framework);
     if (used.length) row("Model calls", sum("calls"));
     if (used.length) row("Tokens", `${sum("input_tokens").toLocaleString()} in, ${sum("output_tokens").toLocaleString()} out`);

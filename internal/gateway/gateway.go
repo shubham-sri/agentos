@@ -72,22 +72,24 @@ type proxy struct {
 	api       http.Handler
 	logf      Logf
 	denied    func(addr string)
+	rules     *Rules // nil: whoever connects is not an agent
 	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
 	transport *http.Transport
 }
 
 // Proxy is the agent's only way out. Policy is checked by name, then by address.
 // It also answers for the API, because some clients send even local calls to a proxy.
-// denied is told each place that was refused.
-func Proxy(access config.Access, api http.Handler, logf Logf, denied func(addr string)) http.Handler {
+// denied is told each place that was refused. rules decide on places that are new after
+// the agent read text from outside, and mark it before it gets any.
+func Proxy(access config.Access, api http.Handler, logf Logf, denied func(addr string), rules *Rules) http.Handler {
 	d := &net.Dialer{Timeout: 10 * time.Second, Control: publicOnly}
 	p := newProxy(access, api, logf, d.DialContext)
-	p.denied = denied
+	p.denied, p.rules = denied, rules
 	return p
 }
 
 func newProxy(access config.Access, api http.Handler, logf Logf, dial func(context.Context, string, string) (net.Conn, error)) *proxy {
-	return &proxy{access, api, logf, func(string) {}, dial, &http.Transport{
+	return &proxy{access, api, logf, func(string) {}, nil, dial, &http.Transport{
 		Proxy: nil, DialContext: dial, DisableCompression: true,
 		MaxIdleConns: 16, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 5 * time.Minute,
 	}}
@@ -123,6 +125,18 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		p.deny(w, addr, "not in this agent's access settings")
 		return
 	}
+	switch answer, err := p.rules.host(r.Context(), addr); {
+	case err != nil:
+		p.logf("blocked connection to %s: %v", addr, err)
+		http.Error(w, "blocked", http.StatusForbidden)
+		return
+	case answer == hostWaits:
+		http.Error(w, "this is a new host after outside content, so it waits for the human's approval; try again later", http.StatusForbidden)
+		return
+	case answer == hostRefused:
+		p.deny(w, addr, "a new place, after the agent may have read text from outside")
+		return
+	}
 	if r.Method == http.MethodConnect {
 		p.connect(w, r, addr)
 	} else {
@@ -144,6 +158,20 @@ func (p *proxy) fail(w http.ResponseWriter, addr string, err error) {
 	http.Error(w, "could not connect", http.StatusBadGateway)
 }
 
+// mark comes before the first byte from outside. If it fails, nothing is handed over.
+func (p *proxy) mark(w http.ResponseWriter, addr string) bool {
+	who := ""
+	if p.rules != nil && p.rules.forCode {
+		who = "code it ran "
+	}
+	if err := p.rules.Mark(who + "connected to " + addr); err != nil {
+		p.logf("ended a connection to %s: %v", addr, err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return false
+	}
+	return true
+}
+
 func (p *proxy) connect(w http.ResponseWriter, r *http.Request, addr string) {
 	up, err := p.dial(r.Context(), "tcp", addr)
 	if err != nil {
@@ -151,6 +179,9 @@ func (p *proxy) connect(w http.ResponseWriter, r *http.Request, addr string) {
 		return
 	}
 	defer up.Close()
+	if !p.mark(w, addr) {
+		return
+	}
 	down, buf, err := http.NewResponseController(w).Hijack()
 	if err != nil {
 		return
@@ -186,6 +217,9 @@ func (p *proxy) forward(w http.ResponseWriter, r *http.Request, addr string) {
 		return
 	}
 	defer resp.Body.Close()
+	if !p.mark(w, addr) {
+		return
+	}
 	p.logf("connected to %s", addr)
 	for _, h := range hopHeaders {
 		resp.Header.Del(h)

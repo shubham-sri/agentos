@@ -57,7 +57,7 @@ func CodeLevel(a config.Agent, st *store.Store) string {
 	return a.CodeExecution.Level
 }
 
-func (r *runner) codeFor(ctx context.Context, a config.Agent) *gateway.Code {
+func (r *runner) codeFor(ctx context.Context, a config.Agent, rules *gateway.Rules) *gateway.Code {
 	return &gateway.Code{Ctx: ctx,
 		Policy: func() config.CodeExecution {
 			c := a.CodeExecution
@@ -65,13 +65,13 @@ func (r *runner) codeFor(ctx context.Context, a config.Agent) *gateway.Code {
 			return c
 		},
 		Run: func(ctx context.Context, req gateway.CodeRequest, c config.CodeExecution) (gateway.CodeResult, error) {
-			return r.runCode(ctx, a.Name, req, c)
+			return r.runCode(ctx, a.Name, req, c, rules)
 		}}
 }
 
 // runCode runs code in a container of its own that is deleted afterwards. It gets no
 // keys, no model and no way to message anyone, whatever its level.
-func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequest, c config.CodeExecution) (res gateway.CodeResult, err error) {
+func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequest, c config.CodeExecution, rules *gateway.Rules) (res gateway.CodeResult, err error) {
 	if err := project.EnsureLanguage(ctx, req.Language, r.out); err != nil {
 		return res, err
 	}
@@ -102,13 +102,15 @@ func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequ
 	if c.Level == "isolated" {
 		args = append(args, "--workdir=/code")
 	} else {
+		r.files.RLock() // snapshots wait for it to end, and it for them
+		defer r.files.RUnlock()
 		args = append(args, "--workdir=/workspace", "-v", workspace(r.sb.Name, agent)+":/workspace")
 	}
 	if c.Level == "workspace+network" {
 		none := http.NotFoundHandler()
 		proxy := gateway.Proxy(config.Access{Network: "allowlist", AllowHosts: c.AllowHosts}, none,
 			func(f string, v ...any) { r.event(agent, "network", "code "+fmt.Sprintf(f, v...)) },
-			func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: agent, Content: addr}) })
+			func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: agent, Content: addr}) }, rules)
 		_, shut, err := r.openPipe(ctx, name+".pipe", none, proxy)
 		if err != nil {
 			return res, err
@@ -230,7 +232,7 @@ func (r *runner) startGuard(ctx context.Context, g config.Guard) (io.Writer, io.
 	if len(g.AllowHosts) > 0 {
 		none := http.NotFoundHandler()
 		proxy := gateway.Proxy(config.Access{Network: "allowlist", AllowHosts: g.AllowHosts}, none,
-			func(f string, v ...any) { r.out.Line("kernel", who+": "+fmt.Sprintf(f, v...)) }, func(string) {})
+			func(f string, v ...any) { r.out.Line("kernel", who+": "+fmt.Sprintf(f, v...)) }, func(string) {}, nil)
 		_, s, err := r.openPipe(ctx, name+".pipe", none, proxy)
 		if err != nil {
 			return nil, nil, nil, err

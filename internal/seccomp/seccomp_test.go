@@ -47,6 +47,7 @@ func TestFilter(t *testing.T) {
 			{"read", allow, nil}, {"newfstatat", allow, nil}, {"execve", allow, nil}, {"futex", allow, nil},
 			{"unshare", eperm, nil}, {"mount", eperm, nil}, {"keyctl", eperm, nil}, {"bpf", eperm, nil}, {"setns", eperm, nil},
 			{"io_uring_setup", eperm, nil}, {"init_module", eperm, nil},
+			{"ioctl", allow, []uint64{0, 0x5401}}, {"ioctl", enosys, []uint64{0, 0x401c5820}}, {"ioctl", enosys, []uint64{0, 0x40086602}},
 			{"clone3", enosys, nil}, // so that programs fall back to clone, whose flags can be read
 			{"clone", allow, []uint64{17}}, {"clone", enosys, []uint64{0x10000000 | 17}},
 			{"personality", allow, []uint64{0}}, {"personality", enosys, []uint64{4}},

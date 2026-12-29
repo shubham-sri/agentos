@@ -7,6 +7,8 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"slices"
 
 	"github.com/elastic/go-seccomp-bpf/arch"
@@ -17,7 +19,17 @@ import (
 // exploits often do: new namespaces, mounts, keyrings, io_uring, bpf.
 //
 //go:embed profile.json
-var Profile []byte
+var profile []byte
+
+// Write puts the filter where Podman can read it.
+func Write(dir string) (string, error) {
+	file := filepath.Join(dir, "seccomp.json")
+	data, err := withoutQuotaEscape(profile)
+	if err != nil {
+		return "", err
+	}
+	return file, os.WriteFile(file, data, 0o600)
+}
 
 type rule struct {
 	Names    []string
@@ -47,7 +59,11 @@ func Filter(goarch string) ([]bpf.Instruction, error) {
 		DefaultErrnoRet uint32
 		Syscalls        []rule
 	}
-	if err := json.Unmarshal(Profile, &p); err != nil {
+	data, err := withoutQuotaEscape(profile)
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &p); err != nil {
 		return nil, err
 	}
 	// The kernel gives the call's number, its architecture, an address, then the arguments.

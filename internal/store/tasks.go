@@ -95,8 +95,9 @@ func (s *Store) OpenTask(t Task, m *Message) (out Task, err error) {
 	return out, err
 }
 
+// insertMessage delivers a message from a remote agent, so it is always marked.
 func insertMessage(x *sql.Tx, m Message) error {
-	_, err := x.Exec("INSERT INTO messages(at,source,sender,recipient,kind,priority,text) VALUES(?,?,?,?,'message',?,?)",
+	_, err := x.Exec("INSERT INTO messages(at,source,sender,recipient,kind,priority,text,outside) VALUES(?,?,?,?,'message',?,?,1)",
 		now(), Agent, m.From, m.To, Priorities["normal"], m.Text)
 	return err
 }
