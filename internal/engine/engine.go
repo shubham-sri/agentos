@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,17 +33,12 @@ import (
 	"github.com/shubham-sri/agentos/internal/podman"
 	"github.com/shubham-sri/agentos/internal/project"
 	"github.com/shubham-sri/agentos/internal/remote"
+	"github.com/shubham-sri/agentos/internal/seccomp"
 	"github.com/shubham-sri/agentos/internal/store"
 )
 
 //go:embed all:pipebin
 var pipeBinaries embed.FS
-
-// Podman's default system-call filter, minus calls an agent never needs and kernel
-// exploits often do: new namespaces, mounts, keyrings, io_uring, bpf.
-//
-//go:embed seccomp.json
-var seccompProfile []byte
 
 //go:embed sdk/agentos_sdk.py
 var pythonSDK []byte
@@ -233,14 +227,12 @@ func agentEnv(a config.Agent, models map[string]string) map[string]string {
 	return env
 }
 
-func agentArgs(sandbox string, a config.Agent, name, pipeName, image, seccomp, sdk string, models map[string]string) ([]string, error) {
+func agentArgs(sandbox string, a config.Agent, name, pipeName, image, pipeImage, seccomp, sdk string, models map[string]string) ([]string, error) {
 	x := a.Access
-	mem := strconv.Itoa(x.MemoryMB) + "m"
+	vm := x.Isolation == "microvm"
 	args := append([]string{"run", "--name", name, "--label", label + "=" + sandbox, "--label", agentLabel + "=" + a.Name}, harden(seccomp)...)
+	args = append(args, limits(vm, pipeImage, x.CPUs, x.MemoryMB, x.TmpMB, x.PIDs)...)
 	args = append(args, "--network=container:"+pipeName, "--user=1000:1000",
-		"--cpus="+strconv.FormatFloat(x.CPUs, 'f', -1, 64), "--memory="+mem, "--memory-swap="+mem,
-		"--pids-limit="+strconv.Itoa(x.PIDs),
-		"--tmpfs=/tmp:rw,nosuid,nodev,size="+strconv.Itoa(x.TmpMB)+"m",
 		"--workdir=/agent", "-v", a.Code+":/agent:ro", "-v", workspace(sandbox, a.Name)+":/workspace:U",
 		"-v", sdk+":/opt/agentos:ro")
 	for _, m := range x.Mounts {
@@ -263,7 +255,7 @@ func agentArgs(sandbox string, a config.Agent, name, pipeName, image, seccomp, s
 	for k, v := range env {
 		args = append(args, "--env", k+"="+v)
 	}
-	return append(append(args, "--entrypoint=", image), a.Command...), nil
+	return append(append(args, "--entrypoint=", image), launch(vm, x.PIDs, x.MemoryMB, a.Command...)...), nil
 }
 
 // Containers lists what is running or frozen for a sandbox.
@@ -352,8 +344,8 @@ func RunWith(ctx context.Context, sb *config.Sandbox, out *Output, opt Options) 
 		return err
 	}
 	defer release()
-	seccomp := filepath.Join(dir, "seccomp.json")
-	if err := os.WriteFile(seccomp, seccompProfile, 0o600); err != nil {
+	seccompFile := filepath.Join(dir, "seccomp.json")
+	if err := os.WriteFile(seccompFile, seccomp.Profile, 0o600); err != nil {
 		return err
 	}
 	// Holding the lock means anything still running was left by a crash.
@@ -372,7 +364,7 @@ func RunWith(ctx context.Context, sb *config.Sandbox, out *Output, opt Options) 
 	if stopped != nil && !(opt.Wait && opt.Dev) {
 		return StoppedError{*stopped}
 	}
-	r := &runner{sb: sb, dir: dir, seccomp: seccomp, codeDir: filepath.Join(dir, "code"), store: st, out: out, opt: opt,
+	r := &runner{sb: sb, dir: dir, seccomp: seccompFile, codeDir: filepath.Join(dir, "code"), store: st, out: out, opt: opt,
 		keys: map[string]string{}, hub: gateway.NewHub(), kube: kubeOf(sb)}
 	if err := r.prepare(ctx); err != nil {
 		return err
@@ -451,6 +443,11 @@ type runner struct {
 	guard *guard.Panel // of this round
 	shut  atomic.Bool  // nothing gets through to an agent or out of one any more
 
+	vmMu    sync.Mutex
+	vmTried bool // whether micro-VMs were tried; vmErr says why they do not work
+	vmErr   error
+	vmTold  sync.Map // agents whose run_code was explained
+
 	mu     sync.Mutex
 	stop   func(store.Stop) // set while a round is running
 	halted *store.Stop
@@ -513,6 +510,18 @@ func (r *runner) prepare(ctx context.Context) (err error) {
 	}
 	if err := r.clearCode(); err != nil {
 		return err
+	}
+	for _, a := range sb.Agents { // before images are built, which can take long
+		if a.Access.Isolation == "microvm" {
+			if err := r.microVMs(ctx); err != nil {
+				return fmt.Errorf("agent %s: %w", a.Name, err)
+			}
+		}
+		if a.CodeExecution.Level != "off" || a.CodeExecution.Isolation == "microvm" {
+			if _, err := r.codeInVM(ctx, a.Name, a.CodeExecution); err != nil {
+				return fmt.Errorf("agent %s: code_execution: %w", a.Name, err)
+			}
+		}
 	}
 	for _, a := range sb.Agents {
 		if r.images[a.Name], err = project.EnsureImage(ctx, sb.Name, a, false, r.out); err != nil {
@@ -910,7 +919,7 @@ func (r *runner) runContainer(ctx context.Context, a config.Agent, name string, 
 	}
 	defer shut() // by then the agent is gone
 
-	args, err := agentArgs(r.sb.Name, a, name, name+".pipe", r.images[a.Name], r.seccomp, r.sdk, r.envs[a.Name])
+	args, err := agentArgs(r.sb.Name, a, name, name+".pipe", r.images[a.Name], r.localPipe, r.seccomp, r.sdk, r.envs[a.Name])
 	if err != nil {
 		return 0, err
 	}
@@ -926,7 +935,11 @@ func (r *runner) runContainer(ctx context.Context, a config.Agent, name string, 
 		return 0, err
 	}
 	pw.Close()
-	r.event(a.Name, "kernel", "started (network: "+a.Access.Network+")")
+	where := ""
+	if a.Access.Isolation == "microvm" {
+		where = " in a micro-VM"
+	}
+	r.event(a.Name, "kernel", "started"+where+" (network: "+a.Access.Network+")")
 
 	exited, finished := make(chan struct{}), make(chan struct{})
 	go func() { // stop the agent if we are cancelled or it loses its pipe

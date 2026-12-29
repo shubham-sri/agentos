@@ -259,7 +259,11 @@ code_execution={level='`+level+`',approval='never',languages=['python','bash','j
 			}
 			files := map[string]string{"isolated": "WORKSPACE no workspace False", "workspace": "WORKSPACE mine True"}[level]
 			out = strings.ReplaceAll(out, "print('BREACH memory')", "") // the kernel quotes the code
-			want(t, out, "LEVEL "+level, "PYTHON 0 5", "BASH 3 hi", "JS 0 42", "LOOP True", "MEMORY 137", "LONG True", files, "DONE coder")
+			memory := "MEMORY 137"
+			if inMicroVMs() { // its own kernel refuses the memory, instead of ending the program
+				memory = "MEMORY 1"
+			}
+			want(t, out, "LEVEL "+level, "PYTHON 0 5", "BASH 3 hi", "JS 0 42", "LOOP True", memory, "LONG True", files, "DONE coder")
 			if n := strings.Count(out, "[a] SAFE"); n != 18 {
 				t.Errorf("%d attacks refused, want 18", n)
 			}

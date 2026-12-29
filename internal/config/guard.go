@@ -74,6 +74,7 @@ type CodeExecution struct {
 	MemoryMB   int
 	Approval   string // never | risky | always
 	AllowHosts []HostRule
+	Isolation  string // container | microvm; empty: a micro-VM where they work
 }
 
 var (
@@ -127,6 +128,7 @@ type rawCode struct {
 	MemoryMB   *int     `toml:"memory_mb"`
 	Approval   string   `toml:"approval"`
 	AllowHosts []string `toml:"allow_hosts"`
+	Isolation  string   `toml:"isolation"`
 }
 
 type rawNotify struct {
@@ -397,6 +399,12 @@ func buildCode(r rawCode, profile string, judged bool, where string) (CodeExecut
 	}
 	if c.Approval == "risky" && !judged {
 		return fail("approval", "\"risky\" needs an llm or process guard that watches code, to say what is risky; use always or never")
+	}
+	if c.Isolation, err = choose(where+".isolation", r.Isolation, "", isolations...); err != nil {
+		return c, err
+	}
+	if c.Isolation == "microvm" && c.MemoryMB < MinVMMemory {
+		return fail("memory_mb", "a micro-VM needs at least %d", MinVMMemory)
 	}
 	if c.AllowHosts, err = hostRules(r.AllowHosts); err != nil {
 		return fail("allow_hosts", "%v", err)

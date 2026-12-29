@@ -170,13 +170,16 @@ func (k *kube) pod(name, agent, arch, pipeImage string, pipeMounts []obj, contai
 	} else {
 		containers = []obj{keeper}
 	}
-	return obj{"apiVersion": "v1", "kind": "Pod", "metadata": obj{"name": name, "labels": k.labels(agent)},
-		"spec": obj{"restartPolicy": "Never", "terminationGracePeriodSeconds": 0, "automountServiceAccountToken": false, "enableServiceLinks": false,
-			"hostNetwork": false, "hostPID": false, "hostIPC": false, "shareProcessNamespace": false,
-			"dnsPolicy": "None", "dnsConfig": obj{"nameservers": []string{"127.0.0.1"}},
-			"nodeSelector":    obj{"kubernetes.io/arch": arch, "kubernetes.io/os": "linux"},
-			"securityContext": obj{"fsGroup": 1000, "fsGroupChangePolicy": "OnRootMismatch"},
-			"initContainers":  inits, "containers": containers, "volumes": volumes}}
+	spec := obj{"restartPolicy": "Never", "terminationGracePeriodSeconds": 0, "automountServiceAccountToken": false, "enableServiceLinks": false,
+		"hostNetwork": false, "hostPID": false, "hostIPC": false, "shareProcessNamespace": false,
+		"dnsPolicy": "None", "dnsConfig": obj{"nameservers": []string{"127.0.0.1"}},
+		"nodeSelector":    obj{"kubernetes.io/arch": arch, "kubernetes.io/os": "linux"},
+		"securityContext": obj{"fsGroup": 1000, "fsGroupChangePolicy": "OnRootMismatch"},
+		"initContainers":  inits, "containers": containers, "volumes": volumes}
+	if k.RuntimeClass != "" { // the cluster refuses the pod if there is no such class
+		spec["runtimeClassName"] = k.RuntimeClass
+	}
+	return obj{"apiVersion": "v1", "kind": "Pod", "metadata": obj{"name": name, "labels": k.labels(agent)}, "spec": spec}
 }
 
 func (k *kube) workspaceVolume(agent string) obj {

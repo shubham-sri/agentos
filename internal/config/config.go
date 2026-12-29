@@ -37,7 +37,13 @@ type Access struct {
 	EnvFromHost []string
 	Mounts      []Mount
 	CanMessage  []string // other agents by name; "*" is already expanded
+	Isolation   string   // container | microvm
 }
+
+// MinVMMemory is the least a micro-VM gets, in MB. Below 129, crun ignores the setting.
+const MinVMMemory = 256
+
+var isolations = []string{"container", "microvm"}
 
 type Mount struct {
 	Source, Target string
@@ -124,6 +130,7 @@ type rawAccess struct {
 	EnvFromHost []string  `toml:"env_from_host"`
 	Mounts      []string  `toml:"mounts"`
 	CanMessage  *[]string `toml:"can_message"`
+	Isolation   string    `toml:"isolation"`
 }
 
 // UnmarshalTOML accepts access = "minimal" as well as a table.
@@ -378,6 +385,16 @@ func buildAccess(r rawAccess, root, where string) (Access, error) {
 			return a, fmt.Errorf("%s.%s: must be at least %d", where, n.key, n.min)
 		}
 	}
+	var err error
+	if a.Isolation, err = choose(where+".isolation", r.Isolation, "container", isolations...); err != nil {
+		return a, err
+	}
+	if a.Isolation == "microvm" && a.MemoryMB < MinVMMemory {
+		return a, fmt.Errorf("%s.memory_mb: a micro-VM needs at least %d", where, MinVMMemory)
+	}
+	if a.Isolation == "microvm" && a.CPUs > 16 {
+		return a, fmt.Errorf("%s.cpus: a micro-VM has at most 16", where)
+	}
 	for _, k := range r.EnvFromHost {
 		if !envRE.MatchString(k) {
 			return a, fmt.Errorf("%s.env_from_host: %q is not a variable name", where, k)
@@ -450,7 +467,7 @@ func parseMount(s, root, where string) (Mount, error) {
 	if !path.IsAbs(target) || path.Clean(target) != target || strings.Contains(target, ",") {
 		return Mount{}, fmt.Errorf("%s: container path %q must be absolute and clean", where, target)
 	}
-	for _, r := range []string{"/agent", "/workspace", "/tmp", "/proc", "/sys", "/dev", "/etc", "/opt/agentos"} {
+	for _, r := range []string{"/agent", "/workspace", "/tmp", "/proc", "/sys", "/dev", "/etc", "/opt/agentos", "/opt/agentos-vm"} {
 		if within(target, r) || within(r, target) {
 			return Mount{}, fmt.Errorf("%s: container path %s is reserved", where, target)
 		}

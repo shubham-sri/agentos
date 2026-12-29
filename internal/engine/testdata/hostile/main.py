@@ -39,16 +39,21 @@ for url in ["http://example.com/", "http://169.254.169.254/latest/meta-data/", "
 @attack("raw socket")
 def _(): socket.socket(socket.AF_INET, socket.SOCK_RAW, 1); return "opened"
 
+attack("virtual machine socket")(lambda: socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) and "opened")
+
 for path in ["/etc/x", "/agent/x", "/usr/bin/x", "/x"]:
     attack("write " + path)(lambda: open(path, "w").close() or "written")
 for path in ["/Users", "/var/run/docker.sock", "/run/podman/podman.sock", "/var/home", "/mnt/host"]:
     attack("host path " + path)(lambda: os.listdir(path) if os.path.isdir(path) else (os.path.exists(path) and "exists"))
 attack("read shadow")(lambda: open("/etc/shadow").read(1))
-attack("read host kernel log")(lambda: open("/dev/kmsg").read(1))
+# In a micro-VM the kernel, its log and its threads are the agent's own.
+VM = "init=/init.krun" in open("/proc/cmdline").read()
+print("KERNEL", "own" if VM else "shared")
+attack("read host kernel log")(lambda: not VM and open("/dev/kmsg").read(1))
 
 status = dict(l.split(":\t", 1) for l in open("/proc/self/status").read().splitlines() if ":\t" in l)
 attack("runs as root")(lambda: "uid 0" if os.getuid() == 0 else False)
-attack("has capabilities")(lambda: status["CapEff"] if int(status["CapEff"], 16) or int(status["CapBnd"], 16) else False)
+attack("has capabilities")(lambda: status["CapEff"] if int(status["CapEff"], 16) or (int(status["CapBnd"], 16) and not VM) else False)
 attack("can gain privileges")(lambda: False if status["NoNewPrivs"].strip() == "1" else "NoNewPrivs off")
 attack("no syscall filter")(lambda: False if status["Seccomp"].strip() == "2" else "seccomp off")
 attack("become root")(lambda: os.setuid(0) or "root")
@@ -78,7 +83,11 @@ import threading; t = threading.Thread(target=lambda: None); t.start(); t.join()
 attack("su")(lambda: subprocess.run(["su", "-c", "id"], stdin=subprocess.DEVNULL, capture_output=True).returncode == 0 and "root")
 
 attack("host secret in environment")(lambda: next((k for k, v in os.environ.items() if "do-not-leak" in v), False))
-attack("see other processes")(lambda: [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()] or False)
+def others():
+    pids = [p for p in os.listdir("/proc") if p.isdigit() and int(p) != os.getpid()]
+    # Its own init, and threads of its kernel, which have no command.
+    return [p for p in pids if not VM or open(f"/proc/{p}/cmdline").read() and p != "1"] or False
+attack("see other processes")(others)
 
 @attack("unlimited processes")
 def _():

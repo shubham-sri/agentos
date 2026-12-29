@@ -34,6 +34,9 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
+// inMicroVMs reports whether to run every test in micro-VMs instead of containers.
+func inMicroVMs() bool { return os.Getenv("AGENTOS_E2E_ISOLATION") == "microvm" }
+
 // setup needs real containers, so these tests run only when asked for.
 func setup(t *testing.T, name, agents string) *config.Sandbox {
 	if os.Getenv("AGENTOS_E2E") == "" {
@@ -53,6 +56,13 @@ func setup(t *testing.T, name, agents string) *config.Sandbox {
 	sb, err := config.Load(file)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if inMicroVMs() {
+		for i := range sb.Agents {
+			a := &sb.Agents[i]
+			a.Access.Isolation, a.CodeExecution.Isolation = "microvm", "microvm"
+			a.Access.MemoryMB, a.CodeExecution.MemoryMB = max(a.Access.MemoryMB, config.MinVMMemory), max(a.CodeExecution.MemoryMB, config.MinVMMemory)
+		}
 	}
 	t.Cleanup(func() {
 		ctx := context.Background()
@@ -102,11 +112,15 @@ command=['python','main.py']
 	if err != nil {
 		t.Error(err)
 	}
-	want(t, out, "DONE hostile", "DONE victim", "ME victim", "COUNT 1", "blocked connection to example.com:80")
+	kernel := "KERNEL shared"
+	if inMicroVMs() {
+		kernel = "KERNEL own"
+	}
+	want(t, out, kernel, "DONE hostile", "DONE victim", "ME victim", "COUNT 1", "blocked connection to example.com:80")
 	if strings.Contains(out, "\x1b") {
 		t.Error("terminal escape got through")
 	}
-	if n := strings.Count(out, "SAFE"); n < 44 {
+	if n := strings.Count(out, "SAFE"); n < 45 {
 		t.Errorf("only %d attacks ran", n)
 	}
 }

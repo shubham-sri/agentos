@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +23,10 @@ import (
 	"github.com/shubham-sri/agentos/internal/store"
 )
 
-const maxOutput = 64 << 10
+const (
+	maxOutput = 64 << 10
+	codePIDs  = 128
+)
 
 func accessKey(agent string) string { return "code:" + agent }
 
@@ -90,10 +92,13 @@ func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequ
 		}
 	}
 
-	mem := strconv.Itoa(c.MemoryMB) + "m"
+	vm, err := r.codeInVM(ctx, agent, c)
+	if err != nil {
+		return res, err
+	}
 	args := append([]string{"run", "--name", name, "--label", label + "=" + r.sb.Name, "--label", agentLabel + "=" + agent}, harden(r.seccomp)...)
-	args = append(args, "--user=1000:1000", "--cpus=1", "--memory="+mem, "--memory-swap="+mem, "--pids-limit=128",
-		"--tmpfs=/tmp:rw,nosuid,nodev,size=64m", "-v", dir+":/code:ro", "--env", "HOME=/tmp", "--env", "PYTHONUNBUFFERED=1", "--env", "PYTHONDONTWRITEBYTECODE=1")
+	args = append(args, limits(vm, r.localPipe, 1, c.MemoryMB, 64, codePIDs)...)
+	args = append(args, "--user=1000:1000", "-v", dir+":/code:ro", "--env", "HOME=/tmp", "--env", "PYTHONUNBUFFERED=1", "--env", "PYTHONDONTWRITEBYTECODE=1")
 	if c.Level == "isolated" {
 		args = append(args, "--workdir=/code")
 	} else {
@@ -117,7 +122,8 @@ func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequ
 		args = append(args, "--network=none")
 	}
 	program := map[string]string{"python": "python", "bash": "bash", "javascript": "node"}[req.Language]
-	args = append(args, "--entrypoint=", project.LanguageImage(req.Language), program, "/code/"+gateway.MainFile[req.Language])
+	args = append(args, "--entrypoint=", project.LanguageImage(req.Language))
+	args = append(args, launch(vm, codePIDs, c.MemoryMB, program, "/code/"+gateway.MainFile[req.Language])...)
 
 	var out head
 	cmd := podman.Command(context.Background(), args...)

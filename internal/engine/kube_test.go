@@ -62,6 +62,20 @@ func TestPodsAreLocked(t *testing.T) {
 	}
 }
 
+// With a runtime class, every pod gets it, also the ones that only copy files.
+func TestPodsUseTheRuntimeClass(t *testing.T) {
+	for _, class := range []string{"", "kata"} {
+		k := kube{config.Kubernetes{RuntimeClass: class}, "s"}
+		for _, p := range []obj{k.agentPod(config.Agent{Name: "a", Command: []string{"x"}}, "p", "amd64", "img", "pipe", nil),
+			k.pod("p", "a", "amd64", "pipe", nil, nil, nil)} {
+			got, set := p["spec"].(obj)["runtimeClassName"]
+			if set != (class != "") || set && got != class {
+				t.Errorf("want %q, got %v", class, got)
+			}
+		}
+	}
+}
+
 // Needs a throwaway cluster, named on purpose so that no other one is ever used.
 func TestKubernetes(t *testing.T) {
 	cluster, registry := os.Getenv("AGENTOS_E2E_KUBE"), os.Getenv("AGENTOS_E2E_REGISTRY")

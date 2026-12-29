@@ -15,6 +15,7 @@ type Kubernetes struct {
 	Registry     string // where images are pushed, and the cluster gets them
 	StorageClass string // empty: the cluster's default
 	StorageGB    int    // of each agent's workspace
+	RuntimeClass string // empty: the cluster's default; one for Kata runs pods in micro-VMs
 }
 
 type rawKubernetes struct {
@@ -23,6 +24,7 @@ type rawKubernetes struct {
 	Registry     string `toml:"registry"`
 	StorageClass string `toml:"storage_class"`
 	StorageGB    *int   `toml:"storage_gb"`
+	RuntimeClass string `toml:"runtime_class"`
 }
 
 var (
@@ -36,7 +38,7 @@ func buildKubernetes(raw rawFile, sb *Sandbox) error {
 	if r == nil {
 		return nil
 	}
-	k := &Kubernetes{r.Context, r.Namespace, strings.TrimRight(r.Registry, "/"), r.StorageClass, 1}
+	k := &Kubernetes{r.Context, r.Namespace, strings.TrimRight(r.Registry, "/"), r.StorageClass, 1, r.RuntimeClass}
 	switch {
 	case k.Context == "" || strings.HasPrefix(k.Context, "-"):
 		return fmt.Errorf("kubernetes.context: required; see kubectl config get-contexts")
@@ -46,6 +48,8 @@ func buildKubernetes(raw rawFile, sb *Sandbox) error {
 		return fmt.Errorf("kubernetes.registry: required, such as registry.example.com/team")
 	case k.StorageClass != "" && !classRE.MatchString(k.StorageClass):
 		return fmt.Errorf("kubernetes.storage_class: invalid")
+	case k.RuntimeClass != "" && !classRE.MatchString(k.RuntimeClass):
+		return fmt.Errorf("kubernetes.runtime_class: invalid; see kubectl get runtimeclass")
 	}
 	if r.StorageGB != nil {
 		k.StorageGB = *r.StorageGB
@@ -59,6 +63,8 @@ func buildKubernetes(raw rawFile, sb *Sandbox) error {
 		switch {
 		case len(x.Mounts) > 0:
 			return fmt.Errorf("%s.access.mounts: folders of this machine are not available on Kubernetes", where)
+		case x.Isolation != "":
+			return fmt.Errorf("%s.access.isolation: on Kubernetes set runtime_class under [kubernetes] instead", where)
 		case x.PIDs != nil:
 			return fmt.Errorf("%s.access.pids: on Kubernetes the node sets this limit (podPidsLimit)", where)
 		case len(x.EnvFromHost) > 0:
