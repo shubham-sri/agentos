@@ -56,9 +56,9 @@ func setup(t *testing.T, name, agents string) *config.Sandbox {
 	}
 	t.Cleanup(func() {
 		ctx := context.Background()
-		if left, _ := Containers(ctx, name); len(left) > 0 {
+		if left, _ := Containers(ctx, sb); len(left) > 0 {
 			t.Errorf("containers left running: %v", left)
-			Kill(ctx, name)
+			Kill(ctx, sb)
 		}
 		for _, a := range sb.Agents { // volumes made by this test only
 			podman.Run(ctx, "volume", "rm", workspace(name, a.Name))
@@ -161,7 +161,7 @@ command=['python','-c','raise SystemExit(7)']
 		}
 		t.Logf("stopped in %v\n%s", time.Since(start), out.String())
 		want(t, out.String(), count)
-		if left, err := Containers(context.Background(), sb.Name); err != nil || len(left) > 0 {
+		if left, err := Containers(context.Background(), sb); err != nil || len(left) > 0 {
 			t.Errorf("left running: %v %v", left, err)
 		}
 	}

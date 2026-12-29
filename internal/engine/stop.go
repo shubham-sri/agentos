@@ -41,7 +41,10 @@ func (r *runner) freezeAndSave(s *store.Stop) {
 		}
 	}
 	fail("could not record the stop", r.store.SetStopped(s))
-	names, err := Containers(ctx, r.sb.Name)
+	names, err := podmanNames(ctx, r.sb.Name)
+	if r.kube != nil { // Kubernetes cannot freeze a pod, so end them now
+		err = errors.Join(err, r.kube.kill(ctx))
+	}
 	if err == nil && len(names) > 0 {
 		_, err = podman.Run(ctx, append([]string{"pause"}, names...)...)
 	}
@@ -84,6 +87,12 @@ func saveSnapshot(ctx context.Context, sb *config.Sandbox, st *store.Store, s *s
 		return "", err
 	}
 	for _, a := range sb.Agents {
+		if k := kubeOf(sb); k != nil {
+			if err := k.export(ctx, a.Name, filepath.Join(tmp, a.Name+".tar")); err != nil {
+				return "", err
+			}
+			continue
+		}
 		vol := workspace(sb.Name, a.Name)
 		if _, err := podman.Run(ctx, "volume", "inspect", vol); err != nil {
 			continue // it never started
@@ -144,7 +153,7 @@ func Resume(ctx context.Context, sb *config.Sandbox, st *store.Store, id, goal s
 	if err != nil {
 		return err
 	}
-	running, err := Containers(ctx, sb.Name)
+	running, err := Containers(ctx, sb)
 	if err != nil {
 		return err
 	}
@@ -218,6 +227,12 @@ func restore(ctx context.Context, sb *config.Sandbox, st *store.Store, id string
 		file, vol := filepath.Join(all, id, a.Name+".tar"), workspace(sb.Name, a.Name)
 		if _, err := os.Stat(file); err != nil {
 			continue // it had no workspace yet
+		}
+		if k := kubeOf(sb); k != nil {
+			if err := k.restore(ctx, a.Name, file); err != nil {
+				return err
+			}
+			continue
 		}
 		if _, err := podman.Run(ctx, "volume", "inspect", vol); err == nil {
 			if _, err := podman.Run(ctx, "volume", "rm", vol); err != nil {

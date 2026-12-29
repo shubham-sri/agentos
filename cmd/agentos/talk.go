@@ -154,7 +154,7 @@ func logs(ctx context.Context, sb *config.Sandbox, st *store.Store, out *engine.
 }
 
 func status(ctx context.Context, sb *config.Sandbox, st *store.Store, out *engine.Output) error {
-	running, err := engine.Agents(ctx, sb.Name)
+	running, err := engine.Agents(ctx, sb)
 	if err != nil {
 		return err
 	}

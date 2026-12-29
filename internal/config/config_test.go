@@ -59,6 +59,8 @@ func TestOverrides(t *testing.T) {
 	}
 }
 
+const kube = "[kubernetes]\ncontext='c'\nnamespace='n'\nregistry='r.example/x'\n"
+
 func serve(listen string) string {
 	return strings.Replace(head, "[agents.a]", "[agents.a]\ndescription='d'", 1) + "[serve]\nagents=['a']\n" + listen + "\n[serve.callers]\nc='TOKEN'\n"
 }
@@ -138,6 +140,12 @@ func TestRejects(t *testing.T) {
 		"serve no text":       {strings.Replace(serve("listen='127.0.0.1:1'"), "description='d'", "", 1), "description"},
 		"caller named agent":  {serve("listen='127.0.0.1:1'") + "a='X'\n", "an agent here has that name"},
 		"peer in the clear":   {head + "[[peers]]\nname='p'\nurl='http://x.example'\n", "https://"},
+		"kube no context":     {head + "[kubernetes]\nnamespace='n'\nregistry='r/x'\n", "kubernetes.context"},
+		"kube with mounts":    {head + "access={mounts=['./data:/data:ro']}\n" + kube, "mounts"},
+		"kube with pids":      {head + "access={pids=5}\n" + kube, "pids"},
+		"kube with env":       {head + "access={env_from_host=['X']}\n" + kube, "env_from_host"},
+		"kube code files":     {head + "code_execution={level='workspace'}\n" + kube, "isolated"},
+		"kube bad registry":   {head + strings.Replace(kube, "r.example/x", "-x", 1), "kubernetes.registry"},
 		"peer named agent":    {head + "[[peers]]\nname='a'\nurl='https://x.example'\n", "used twice"},
 		"peer card unpinned":  {head + "[[peers]]\nname='p'\nurl='https://x.example'\ncard_url='https://x.example/c'\n", "go together"},
 		"peer grpc with path": {head + "[[peers]]\nname='p'\nurl='https://x.example/a'\n", "has no path"},

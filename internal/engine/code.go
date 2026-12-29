@@ -37,6 +37,8 @@ func SetCodeLevel(sb *config.Sandbox, st *store.Store, agent, level string) erro
 		return fmt.Errorf("there is no agent named %q", agent)
 	case !slices.Contains(config.CodeLevels, level):
 		return errors.New("code_execution: use " + strings.Join(config.CodeLevels, ", "))
+	case sb.Kubernetes != nil && strings.HasPrefix(level, "workspace"):
+		return errors.New("on Kubernetes use off or isolated; code runs on this machine, away from the workspace")
 	case level == "workspace+network" && len(sb.Agents[i].CodeExecution.AllowHosts) == 0:
 		return fmt.Errorf("workspace+network needs allow_hosts under [agents.%s.code_execution]", agent)
 	}

@@ -217,6 +217,22 @@ func proxyEnv() map[string]string {
 	return map[string]string{"HTTP_PROXY": proxy, "HTTPS_PROXY": proxy, "http_proxy": proxy, "https_proxy": proxy, "NO_PROXY": local, "no_proxy": local}
 }
 
+// ownEnv is set by AgentOS last, whatever the settings say.
+var ownEnv = []string{"HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "NO_PROXY", "no_proxy", "AGENTOS_URL", "AGENTOS_AGENT", "PYTHONPATH"}
+
+func agentEnv(a config.Agent, models map[string]string) map[string]string {
+	env := map[string]string{"HOME": "/workspace", "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1", "NODE_USE_ENV_PROXY": "1"}
+	for _, from := range []map[string]string{models, a.Env, proxyEnv()} {
+		for k, v := range from {
+			env[k] = v
+		}
+	}
+	env["AGENTOS_URL"] = fmt.Sprintf("http://127.0.0.1:%d", pipe.APIPort)
+	env["AGENTOS_AGENT"] = a.Name
+	env["PYTHONPATH"] = strings.TrimSuffix("/opt/agentos:"+a.Env["PYTHONPATH"], ":")
+	return env
+}
+
 func agentArgs(sandbox string, a config.Agent, name, pipeName, image, seccomp, sdk string, models map[string]string) ([]string, error) {
 	x := a.Access
 	mem := strconv.Itoa(x.MemoryMB) + "m"
@@ -234,26 +250,16 @@ func agentArgs(sandbox string, a config.Agent, name, pipeName, image, seccomp, s
 		}
 		args = append(args, "-v", m.Source+":"+m.Target+":"+mode)
 	}
-	env := map[string]string{"HOME": "/workspace", "PYTHONUNBUFFERED": "1", "PYTHONDONTWRITEBYTECODE": "1", "NODE_USE_ENV_PROXY": "1"}
-	for k, v := range models {
-		env[k] = v
-	}
-	for k, v := range a.Env {
-		env[k] = v
-	}
+	env := agentEnv(a, models)
 	for _, k := range x.EnvFromHost {
 		if _, ok := os.LookupEnv(k); !ok {
 			return nil, fmt.Errorf("agent %s: env_from_host names %s, which is not set", a.Name, k)
 		}
-		delete(env, k)
-		args = append(args, "--env", k) // by name, so the value stays out of the process list
+		if !slices.Contains(ownEnv, k) {
+			delete(env, k)
+			args = append(args, "--env", k) // by name, so the value stays out of the process list
+		}
 	}
-	for k, v := range proxyEnv() {
-		env[k] = v
-	}
-	env["AGENTOS_URL"] = fmt.Sprintf("http://127.0.0.1:%d", pipe.APIPort)
-	env["AGENTOS_AGENT"] = a.Name
-	env["PYTHONPATH"] = strings.TrimSuffix("/opt/agentos:"+a.Env["PYTHONPATH"], ":")
 	for k, v := range env {
 		args = append(args, "--env", k+"="+v)
 	}
@@ -261,8 +267,14 @@ func agentArgs(sandbox string, a config.Agent, name, pipeName, image, seccomp, s
 }
 
 // Containers lists what is running or frozen for a sandbox.
-func Containers(ctx context.Context, sandbox string) ([]string, error) {
-	return podmanNames(ctx, sandbox)
+func Containers(ctx context.Context, sb *config.Sandbox) ([]string, error) {
+	names, err := podmanNames(ctx, sb.Name)
+	if k := kubeOf(sb); k != nil && err == nil {
+		var pods []string
+		pods, err = k.pods(ctx)
+		names = append(names, pods...)
+	}
+	return names, err
 }
 
 func podmanNames(ctx context.Context, sandbox string, filter ...string) ([]string, error) {
@@ -273,20 +285,29 @@ func podmanNames(ctx context.Context, sandbox string, filter ...string) ([]strin
 }
 
 // Agents lists the names of the agents that are running.
-func Agents(ctx context.Context, sandbox string) ([]string, error) {
-	out, err := podman.Run(ctx, "ps", "--filter", "label="+label+"="+sandbox, "--filter", "label="+agentLabel,
+func Agents(ctx context.Context, sb *config.Sandbox) ([]string, error) {
+	if k := kubeOf(sb); k != nil {
+		return k.agents(ctx)
+	}
+	out, err := podman.Run(ctx, "ps", "--filter", "label="+label+"="+sb.Name, "--filter", "label="+agentLabel,
 		"--format", `{{.Label "`+agentLabel+`"}}`)
 	return strings.Fields(out), err
 }
 
 // Kill ends every container of a sandbox and confirms that none is left. Agents go
 // first, because Podman cannot remove a pipe while an agent still depends on it.
-func Kill(ctx context.Context, sandbox string) error {
+func Kill(ctx context.Context, sb *config.Sandbox) error {
+	sandbox := sb.Name
+	if k := kubeOf(sb); k != nil {
+		if err := k.kill(ctx); err != nil {
+			return err
+		}
+	}
 	var last error
 	for range 20 {
 		names, err := podmanNames(ctx, sandbox, "--filter", "label="+agentLabel)
 		if err == nil && len(names) == 0 {
-			names, err = Containers(ctx, sandbox)
+			names, err = podmanNames(ctx, sandbox)
 		}
 		if err != nil {
 			return err
@@ -336,7 +357,7 @@ func RunWith(ctx context.Context, sb *config.Sandbox, out *Output, opt Options) 
 		return err
 	}
 	// Holding the lock means anything still running was left by a crash.
-	if err := Kill(ctx, sb.Name); err != nil {
+	if err := Kill(ctx, sb); err != nil {
 		return err
 	}
 	st, err := OpenStore(sb)
@@ -352,7 +373,7 @@ func RunWith(ctx context.Context, sb *config.Sandbox, out *Output, opt Options) 
 		return StoppedError{*stopped}
 	}
 	r := &runner{sb: sb, dir: dir, seccomp: seccomp, codeDir: filepath.Join(dir, "code"), store: st, out: out, opt: opt,
-		keys: map[string]string{}, hub: gateway.NewHub()}
+		keys: map[string]string{}, hub: gateway.NewHub(), kube: kubeOf(sb)}
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
@@ -360,7 +381,7 @@ func RunWith(ctx context.Context, sb *config.Sandbox, out *Output, opt Options) 
 	defer func() {
 		clean, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		err = errors.Join(err, Kill(clean, sb.Name))
+		err = errors.Join(err, Kill(clean, sb))
 	}()
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -414,6 +435,7 @@ type runner struct {
 	sb                    *config.Sandbox
 	dir, seccomp, codeDir string
 	pipeImage, sdk        string
+	localPipe             string                       // for throwaway code and guards, which always run here
 	images                map[string]string            // by agent, or "guard-" and a guard's name
 	envs                  map[string]map[string]string // by agent
 	store                 *store.Store
@@ -423,6 +445,8 @@ type runner struct {
 	hub                   *gateway.Hub
 	tokens, peerKeys      map[string]string // by caller, and by peer
 	alerts                alerter
+	kube                  *kube  // nil: agents run in Podman
+	arch                  string // of the images, on Kubernetes
 
 	guard *guard.Panel // of this round
 	shut  atomic.Bool  // nothing gets through to an agent or out of one any more
@@ -481,6 +505,7 @@ func (r *runner) prepare(ctx context.Context) (err error) {
 	if r.pipeImage, err = ensurePipeImage(ctx); err != nil {
 		return err
 	}
+	r.localPipe = r.pipeImage
 	// Each run's private copies of the code. The folder itself is never replaced:
 	// Podman's VM on macOS caches it, and would not see a new one for a while.
 	if err := os.MkdirAll(r.codeDir, 0o700); err != nil {
@@ -510,6 +535,9 @@ func (r *runner) prepare(ctx context.Context) (err error) {
 				return fmt.Errorf("guard %s: %w", g.Name, err)
 			}
 		}
+	}
+	if r.kube != nil {
+		return r.prepareKube(ctx)
 	}
 	return nil
 }
@@ -544,7 +572,7 @@ func (r *runner) round(ctx context.Context) (*store.Stop, error) {
 			// wait for them.
 			clean, done := context.WithTimeout(context.Background(), time.Minute)
 			defer done()
-			if err := Kill(clean, r.sb.Name); err != nil {
+			if err := Kill(clean, r.sb); err != nil {
 				r.out.Line("kernel", "could not end every container: "+err.Error())
 			}
 		}()
@@ -772,7 +800,11 @@ func (r *runner) newName(who string) string {
 
 // openPipe starts a pipe container, whose network another container can then join.
 func (r *runner) openPipe(ctx context.Context, name string, api, proxy http.Handler) (k *pipe.Kernel, shut func(), err error) {
-	pc := podman.Command(context.Background(), pipeArgs(r.sb.Name, name, r.pipeImage, r.seccomp)...)
+	return r.connectPipe(ctx, podman.Command(context.Background(), pipeArgs(r.sb.Name, name, r.localPipe, r.seccomp)...), api, proxy)
+}
+
+// connectPipe starts the command that leads to a pipe and serves what comes through.
+func (r *runner) connectPipe(ctx context.Context, pc *exec.Cmd, api, proxy http.Handler) (k *pipe.Kernel, shut func(), err error) {
 	stdin, err := pc.StdinPipe()
 	if err != nil {
 		return nil, nil, err
@@ -832,12 +864,6 @@ func killUntil(name string, gone <-chan struct{}) {
 
 func (r *runner) run(ctx context.Context, a config.Agent) error {
 	name := r.newName(a.Name)
-	copied := filepath.Join(r.codeDir, name)
-	if err := project.CopyCode(a.Code, copied); err != nil {
-		return fmt.Errorf("copying its code: %w", err)
-	}
-	a.Code = copied
-
 	log := func(kind, text string) { r.event(a.Name, kind, text) }
 	models := gateway.NewModels(a, r.sb.Providers, r.keys, r.store, r.hub, log)
 	models.Guard = r.guard
@@ -849,26 +875,55 @@ func (r *runner) run(ctx context.Context, a config.Agent) error {
 		gateway.Extras{Guard: r.guard, Code: r.codeFor(ctx, a), Peers: r.peers(a), Held: r.alerts.send})
 	proxy := gateway.Proxy(a.Access, handler, func(f string, v ...any) { r.event(a.Name, "network", fmt.Sprintf(f, v...)) },
 		func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: a.Name, Content: addr}) })
-	k, shut, err := r.openPipe(ctx, name+".pipe", handler, proxy)
-	if err != nil {
+	start := r.runContainer
+	if r.kube != nil {
+		start = r.runPod
+	}
+	code, err := start(ctx, a, name, handler, proxy)
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	r.guard.Finish(a.Name)
+	switch {
+	case err != nil:
 		return err
+	case code == 137:
+		return errors.New("was killed, by agentos stop or for using more memory than its limit")
+	case code != 0:
+		return fmt.Errorf("exited with code %d", code)
+	}
+	r.event(a.Name, "kernel", "finished")
+	// A clean exit means its last message was handled, and no more answers will come.
+	return errors.Join(r.store.Finish(a.Name), r.failTasks(a.Name))
+}
+
+// runContainer runs an agent in Podman from start to end and returns its exit code.
+func (r *runner) runContainer(ctx context.Context, a config.Agent, name string, api, proxy http.Handler) (code int, err error) {
+	copied := filepath.Join(r.codeDir, name)
+	if err := project.CopyCode(a.Code, copied); err != nil {
+		return 0, fmt.Errorf("copying its code: %w", err)
+	}
+	a.Code = copied
+	k, shut, err := r.openPipe(ctx, name+".pipe", api, proxy)
+	if err != nil {
+		return 0, err
 	}
 	defer shut() // by then the agent is gone
 
 	args, err := agentArgs(r.sb.Name, a, name, name+".pipe", r.images[a.Name], r.seccomp, r.sdk, r.envs[a.Name])
 	if err != nil {
-		return err
+		return 0, err
 	}
 	pr, pw, err := os.Pipe()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer pr.Close()
 	ac := podman.Command(context.Background(), args...)
 	ac.Stdout, ac.Stderr = pw, pw
 	if err := ac.Start(); err != nil {
 		pw.Close()
-		return err
+		return 0, err
 	}
 	pw.Close()
 	r.event(a.Name, "kernel", "started (network: "+a.Access.Network+")")
@@ -891,28 +946,16 @@ func (r *runner) run(ctx context.Context, a config.Agent) error {
 	err = ac.Wait()
 	close(exited)
 	<-finished
-	if ctx.Err() != nil {
-		return ctx.Err()
-	}
 	select {
 	case <-k.Done():
-		return errors.New("stopped because its pipe container ended")
+		return 0, errors.New("stopped because its pipe container ended")
 	default:
 	}
-	r.guard.Finish(a.Name)
-	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			if exit.ExitCode() == 137 {
-				return errors.New("was killed, by agentos stop or for using more memory than its limit")
-			}
-			return fmt.Errorf("exited with code %d", exit.ExitCode())
-		}
-		return err
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode(), nil
 	}
-	r.event(a.Name, "kernel", "finished")
-	// A clean exit means its last message was handled, and no more answers will come.
-	return errors.Join(r.store.Finish(a.Name), r.failTasks(a.Name))
+	return 0, err
 }
 
 // copyLines splits output into lines. Very long lines come in pieces, so an agent

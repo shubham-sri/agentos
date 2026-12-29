@@ -188,7 +188,7 @@ func TestStopButtonWaitsForResume(t *testing.T) {
 	}
 	post("/v1/stop", "{}")
 	waitFor(t, &out, "everything is stopped")
-	if left, _ := Containers(ctx, sb.Name); len(left) > 0 {
+	if left, _ := Containers(ctx, sb); len(left) > 0 {
 		t.Errorf("still there: %v", left)
 	}
 	post("/v1/resume", `{"goal":"go on"}`)

@@ -25,8 +25,9 @@ var version = "development"
 
 const usage = `AgentOS runs AI agents in locked containers.
 
-  agentos init [folder] [--template python|typescript]
-                      create a project, or wrap the agent already in a folder
+  agentos init [folder] [--template name]
+                      create a project, or wrap the agent already in a folder.
+                      Templates: python, typescript, langgraph, claude-agent-sdk
   agentos build       build the agents' images again
   agentos dev         run, and restart whenever you save a file
   agentos run [--exit-on-stop]
@@ -198,7 +199,7 @@ func command(ctx context.Context, args []string) error {
 			}
 			return err
 		},
-		"stop": func(sb *config.Sandbox) error { return engine.Kill(ctx, sb.Name) },
+		"stop": func(sb *config.Sandbox) error { return engine.Kill(ctx, sb) },
 	}[args[0]]
 	if run == nil {
 		return fmt.Errorf("unknown command %q; try agentos help", args[0])
@@ -246,6 +247,10 @@ func initProject(rest []string, template string) error {
 	}
 	for _, f := range files {
 		fmt.Println("created", filepath.Join(dir, f))
+	}
+	if template == "langgraph" || template == "claude-agent-sdk" {
+		fmt.Println("\nNext: set the goal in sandbox.toml and your key in ANTHROPIC_API_KEY, then run: agentos dev")
+		return nil
 	}
 	fmt.Println("\nNext: set the goal and command in sandbox.toml, then run: agentos dev")
 	return nil

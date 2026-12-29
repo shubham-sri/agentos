@@ -79,6 +79,8 @@ type Sandbox struct {
 	Notify    Notify
 	Serve     Serve
 	Peers     []Peer
+
+	Kubernetes *Kubernetes // nil: agents run in Podman on this machine
 }
 
 // StateDir holds everything AgentOS keeps between runs.
@@ -175,6 +177,8 @@ type rawFile struct {
 	Notify    rawNotify              `toml:"notify"`
 	Serve     *rawServe              `toml:"serve"`
 	Peers     []rawPeer              `toml:"peers"`
+
+	Kubernetes *rawKubernetes `toml:"kubernetes"`
 }
 
 func unknownKeys(md toml.MetaData, prefix string) error {
@@ -301,6 +305,9 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		}
 	}
 	if sb.Notify, err = buildNotify(raw.Notify); err != nil {
+		return nil, err
+	}
+	if err := buildKubernetes(raw, sb); err != nil {
 		return nil, err
 	}
 	return sb, nil
