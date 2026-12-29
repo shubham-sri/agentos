@@ -25,12 +25,15 @@ var version = "development"
 
 const usage = `AgentOS runs AI agents in locked containers.
 
-  agentos init [folder] [--template python|typescript]
-                      create a project, or wrap the agent already in a folder
+  agentos init [folder] [--template name]
+                      create a project, or wrap the agent already in a folder.
+                      Templates: python, typescript, langgraph, claude-agent-sdk
   agentos build       build the agents' images again
   agentos dev         run, and restart whenever you save a file
-  agentos run         run until every agent finishes, or Ctrl+C
-  agentos status      show what is running
+  agentos run [--exit-on-stop]
+                      run until every agent finishes, or Ctrl+C. After an emergency
+                      stop it waits to be resumed, unless told to exit
+  agentos status      show what is running, and why it was stopped
   agentos stop        stop every agent in this sandbox
 
   agentos send "text" [--to agent] [--priority low|normal|high|urgent]
@@ -42,6 +45,24 @@ const usage = `AgentOS runs AI agents in locked containers.
   agentos goal history
   agentos logs [--follow] [--agent name]
   agentos ui          show the address of the page to watch and steer a running sandbox
+
+  agentos approvals   show messages and code that wait for your decision
+  agentos approve <number>
+  agentos refuse <number>
+  agentos access      show what each agent may do
+  agentos access set <agent> code_execution=<off|isolated|workspace|workspace+network>
+                      change it until the sandbox stops
+  agentos snapshots   show the states saved by emergency stops
+  agentos resume [snapshot|latest] [--goal "text"]
+                      go on after a stop, or go back to an older snapshot
+
+  agentos cards [--toml]
+                      show the cards of the agents under [serve], for others to use
+  agentos peers       show the agents elsewhere that yours may message
+  agentos peers add <address> --name <name> [--key-env VAR] [--ca-file file]
+                      read an agent's card and add it to sandbox.toml
+  agentos peers approve <name> [--card <sha256>]
+                      look at a card that changed, then accept it
 
   agentos simulate [--port 7090]
                       run a pretend model provider, to try things without a real key
@@ -71,8 +92,8 @@ func command(ctx context.Context, args []string) error {
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	file := fs.String("f", config.FileName, "sandbox file")
-	var template, to, priority, agent string
-	var follow bool
+	var template, to, priority, agent, newGoal, name, keyEnv, caFile, card string
+	var follow, exitOnStop, asTOML bool
 	var port int
 	switch args[0] {
 	case "init":
@@ -80,6 +101,17 @@ func command(ctx context.Context, args []string) error {
 	case "send":
 		fs.StringVar(&to, "to", "", "agent to message; default all")
 		fs.StringVar(&priority, "priority", "normal", "low, normal, high or urgent")
+	case "run":
+		fs.BoolVar(&exitOnStop, "exit-on-stop", false, "exit after an emergency stop instead of waiting to be resumed")
+	case "cards":
+		fs.BoolVar(&asTOML, "toml", false, "as entries for someone else's sandbox.toml")
+	case "peers":
+		fs.StringVar(&name, "name", "", "what your agents call it")
+		fs.StringVar(&keyEnv, "key-env", "", "environment variable with the token it gave you")
+		fs.StringVar(&caFile, "ca-file", "", "certificate to trust, if it is not a public one")
+		fs.StringVar(&card, "card", "", "fingerprint of the card you accept")
+	case "resume":
+		fs.StringVar(&newGoal, "goal", "", "give the sandbox a new goal")
 	case "goal":
 		fs.StringVar(&agent, "agent", "", "change one agent's goal instead of the sandbox's")
 	case "simulate":
@@ -106,12 +138,22 @@ func command(ctx context.Context, args []string) error {
 	}
 	out := engine.NewOutput(os.Stdout)
 	talk := map[string]func(*config.Sandbox, *store.Store) error{
-		"send":  func(sb *config.Sandbox, st *store.Store) error { return send(sb, st, rest, to, priority) },
-		"goal":  func(sb *config.Sandbox, st *store.Store) error { return goal(sb, st, out, rest, agent) },
-		"inbox": func(_ *config.Sandbox, st *store.Store) error { return inbox(st, out) },
-		"logs":  func(sb *config.Sandbox, st *store.Store) error { return logs(ctx, sb, st, out, agent, follow) },
+		"send":      func(sb *config.Sandbox, st *store.Store) error { return send(sb, st, rest, to, priority) },
+		"goal":      func(sb *config.Sandbox, st *store.Store) error { return goal(sb, st, out, rest, agent) },
+		"inbox":     func(_ *config.Sandbox, st *store.Store) error { return inbox(st, out) },
+		"logs":      func(sb *config.Sandbox, st *store.Store) error { return logs(ctx, sb, st, out, agent, follow) },
+		"approvals": func(_ *config.Sandbox, st *store.Store) error { return approvals(st, out) },
+		"approve":   func(_ *config.Sandbox, st *store.Store) error { return decide(st, rest, true) },
+		"refuse":    func(_ *config.Sandbox, st *store.Store) error { return decide(st, rest, false) },
+		"access":    func(sb *config.Sandbox, st *store.Store) error { return access(sb, st, rest) },
+		"peers": func(sb *config.Sandbox, st *store.Store) error {
+			return peers(ctx, sb, st, out, *file, rest, config.Peer{Name: name, KeyEnv: keyEnv, CAFile: caFile, CardSHA256: card})
+		},
+		"cards":     func(sb *config.Sandbox, _ *store.Store) error { return cards(sb, asTOML) },
+		"snapshots": func(sb *config.Sandbox, _ *store.Store) error { return snapshots(sb, out) },
+		"status":    func(sb *config.Sandbox, st *store.Store) error { return status(ctx, sb, st, out) },
 	}[args[0]]
-	if len(rest) > 0 && args[0] != "send" && args[0] != "goal" {
+	if len(rest) > 0 && !slices.Contains([]string{"send", "goal", "approve", "refuse", "access", "resume", "peers"}, args[0]) {
 		return fmt.Errorf("unexpected argument %q", rest[0])
 	}
 	if args[0] == "simulate" {
@@ -146,21 +188,10 @@ func command(ctx context.Context, args []string) error {
 			}
 			return nil
 		},
-		"run": func(sb *config.Sandbox) error { return engine.Run(ctx, sb, out) },
-		"status": func(sb *config.Sandbox) error {
-			running, err := engine.Agents(ctx, sb.Name)
-			if err != nil {
-				return err
-			}
-			for _, a := range sb.Agents {
-				state := "stopped"
-				if slices.Contains(running, a.Name) {
-					state = "running"
-				}
-				fmt.Printf("%-32s %-8s network: %s\n", a.Name, state, a.Access.Network)
-			}
-			return nil
+		"run": func(sb *config.Sandbox) error {
+			return engine.RunWith(ctx, sb, out, engine.Options{Wait: !exitOnStop, Desktop: true})
 		},
+		"resume": func(sb *config.Sandbox) error { return resume(ctx, sb, out, rest, newGoal) },
 		"ui": func(sb *config.Sandbox) error {
 			url, err := engine.Page(sb)
 			if err == nil {
@@ -168,7 +199,7 @@ func command(ctx context.Context, args []string) error {
 			}
 			return err
 		},
-		"stop": func(sb *config.Sandbox) error { return engine.Kill(ctx, sb.Name) },
+		"stop": func(sb *config.Sandbox) error { return engine.Kill(ctx, sb) },
 	}[args[0]]
 	if run == nil {
 		return fmt.Errorf("unknown command %q; try agentos help", args[0])
@@ -178,6 +209,28 @@ func command(ctx context.Context, args []string) error {
 		return err
 	}
 	return run(sb)
+}
+
+func resume(ctx context.Context, sb *config.Sandbox, out *engine.Output, args []string, goal string) error {
+	id := "latest"
+	if len(args) == 1 {
+		id = args[0]
+	} else if len(args) > 1 {
+		return errors.New("resume takes one snapshot")
+	}
+	st, err := engine.OpenStore(sb)
+	if err != nil {
+		return err
+	}
+	waiting, err := engine.ResumeOrTell(ctx, sb, st, id, goal)
+	if err = errors.Join(err, st.Close()); err != nil {
+		return err
+	}
+	if waiting {
+		fmt.Println("resumed; it goes on where agentos run was started")
+		return nil
+	}
+	return engine.RunWith(ctx, sb, out, engine.Options{Wait: true, Desktop: true})
 }
 
 func initProject(rest []string, template string) error {
@@ -194,6 +247,10 @@ func initProject(rest []string, template string) error {
 	}
 	for _, f := range files {
 		fmt.Println("created", filepath.Join(dir, f))
+	}
+	if template == "langgraph" || template == "claude-agent-sdk" {
+		fmt.Println("\nNext: set the goal in sandbox.toml and your key in ANTHROPIC_API_KEY, then run: agentos dev")
+		return nil
 	}
 	fmt.Println("\nNext: set the goal and command in sandbox.toml, then run: agentos dev")
 	return nil
@@ -216,7 +273,7 @@ func dev(ctx context.Context, file string, out *engine.Output) error {
 		go func() {
 			defer close(done)
 			if err == nil {
-				err = engine.Run(runCtx, sb, out)
+				err = engine.RunWith(runCtx, sb, out, engine.Options{Dev: true, Wait: true, Desktop: true})
 			}
 			if err != nil && runCtx.Err() == nil {
 				out.Line("kernel", strings.ReplaceAll(err.Error(), "\n", "; "))

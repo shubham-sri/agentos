@@ -53,14 +53,27 @@ func TestExamples(t *testing.T) {
 	t.Setenv("SIM_KEY", "sim-key")
 	sim := httptest.NewServer(simulate.Handler("sim-key", 0))
 	defer sim.Close()
-	for _, name := range []string{"langgraph", "frameworks"} {
-		all, err := config.Load(filepath.Join("../../examples", name, config.FileName))
+	for _, name := range []string{"langgraph", "frameworks", "template-langgraph", "template-claude-agent-sdk"} {
+		dir := filepath.Join("../../examples", name)
+		template, isTemplate := strings.CutPrefix(name, "template-")
+		if isTemplate {
+			t.Setenv("ANTHROPIC_API_KEY", "sim-key")
+			dir = t.TempDir()
+			if _, err := project.Init(dir, template); err != nil {
+				t.Fatal(err)
+			}
+		}
+		all, err := config.Load(filepath.Join(dir, config.FileName))
 		if err != nil {
 			t.Fatal(err)
 		}
 		for i, p := range all.Providers {
 			if strings.HasPrefix(p.Name, "sim-") {
 				p.BaseURL = strings.Replace(p.BaseURL, "http://127.0.0.1:7090", sim.URL, 1)
+				all.Providers[i] = p
+			}
+			if isTemplate && p.Name == "anthropic" {
+				p.BaseURL = sim.URL
 				all.Providers[i] = p
 			}
 		}
@@ -76,6 +89,9 @@ func TestExamples(t *testing.T) {
 			task := "Use find_price for product=clinicdesk, then get_goal"
 			if name == "langgraph" {
 				task = "Use find_price for product=clinicdesk, then ask_writer"
+			}
+			if isTemplate {
+				task = map[string]string{"langgraph": "Use save_note for text=hello", "claude-agent-sdk": "Use get_goal"}[template]
 			}
 			for _, a := range sb.Agents {
 				if a.Name != "writer" {
@@ -108,6 +124,9 @@ func TestExamples(t *testing.T) {
 				proof := "Show that every framework runs" // the goal, so its tools and MCP both worked
 				if name == "langgraph" {
 					proof = map[string]string{"researcher": "the writer has the findings", "writer": "$29 per user"}[a.Name]
+				}
+				if isTemplate {
+					proof = map[string]string{"langgraph": "saved the note", "claude-agent-sdk": "Describe what your agents should achieve"}[template]
 				}
 				if !strings.Contains(said[a.Name], proof) {
 					t.Errorf("%s did not finish its task: %q", a.Name, said[a.Name])

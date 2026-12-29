@@ -72,7 +72,7 @@ func Open(path string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
+	if _, err := db.Exec(schema + controlSchema + taskSchema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("opening %s: %w", path, err)
 	}
@@ -131,7 +131,7 @@ type GoalChange struct {
 	At      time.Time
 	Agent   string // empty: the whole sandbox
 	Text    string
-	Origin  string // config or human
+	Origin  string // config, human, human message or snapshot
 }
 
 func (s *Store) Goal(agent string) (g Goal, err error) {
@@ -206,18 +206,20 @@ func (s *Store) SeedGoal(agent, text string) error {
 // SetGoal records a goal from the human and tells every affected agent.
 // An empty agent means the whole sandbox.
 func (s *Store) SetGoal(agent, text string, notify []string) error {
-	return s.tx(func(t *sql.Tx) error {
-		if _, err := t.Exec("INSERT INTO goals(at,agent,text,origin) VALUES(?,?,?,'human')", now(), agent, text); err != nil {
+	return s.tx(func(t *sql.Tx) error { return setGoal(t, agent, text, "human", notify) })
+}
+
+func setGoal(t *sql.Tx, agent, text, origin string, notify []string) error {
+	if _, err := t.Exec("INSERT INTO goals(at,agent,text,origin) VALUES(?,?,?,?)", now(), agent, text, origin); err != nil {
+		return err
+	}
+	for _, to := range notify {
+		if _, err := t.Exec("INSERT INTO messages(at,source,sender,recipient,kind,priority,text) VALUES(?,?,?,?,'goal',?,?)",
+			now(), Human, Human, to, Priorities["high"], text); err != nil {
 			return err
 		}
-		for _, to := range notify {
-			if _, err := t.Exec("INSERT INTO messages(at,source,sender,recipient,kind,priority,text) VALUES(?,?,?,?,'goal',?,?)",
-				now(), Human, Human, to, Priorities["high"], text); err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 type Message struct {
@@ -313,6 +315,12 @@ func (s *Store) Finish(agent string) error {
 	return err
 }
 
+// Pending counts messages that someone has yet to finish with.
+func (s *Store) Pending(recipient string) (n int, err error) {
+	err = s.db.QueryRow("SELECT count(*) FROM messages WHERE recipient=? AND status!='done'", recipient).Scan(&n)
+	return n, err
+}
+
 // Requeue puts back one message that could not be handed over.
 func (s *Store) Requeue(id int64) error {
 	_, err := s.db.Exec("UPDATE messages SET status='queued' WHERE id=? AND status='delivered'", id)
@@ -369,7 +377,7 @@ type Event struct {
 	ID    int64
 	At    time.Time
 	Agent string
-	Kind  string // output, message, network, goal or kernel
+	Kind  string // output, message, network, model, code, goal, guard or kernel
 	Text  string
 }
 

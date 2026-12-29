@@ -70,7 +70,7 @@ func TestImageTagFollowsPackagesNotCode(t *testing.T) {
 
 func TestInit(t *testing.T) {
 	t.Setenv("AGENTOS_HOME", t.TempDir())
-	for _, tmpl := range []string{"python", "typescript"} {
+	for _, tmpl := range strings.Split(Templates, ", ") {
 		dir := filepath.Join(t.TempDir(), "9 My Agent!")
 		if _, err := Init(dir, tmpl); err != nil {
 			t.Fatal(err)

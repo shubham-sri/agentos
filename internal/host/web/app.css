@@ -37,6 +37,19 @@ time { color: var(--soft); font: 12px/1.9 var(--mono); }
 details { margin-top: 5px; font-size: 13px; color: var(--soft); }
 summary { cursor: pointer; }
 details pre { max-height: 260px; overflow: auto; margin: 6px 0 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--ink); font: 12px/1.5 var(--mono); }
+#stop { color: var(--bad); border-color: var(--bad); }
+button:disabled { opacity: .45; cursor: default; }
+#stopped, #approvals { padding: 14px 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
+#stopped { border-left: 5px solid var(--bad); }
+#stopped h2, #approvals h2 { margin: 0 0 2px; font-size: 15px; }
+#stopped p, #approvals p { margin: 0 0 8px; overflow-wrap: anywhere; }
+#resume, .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin-top: 10px; }
+#resume input { flex: 1 1 220px; }
+#resume select { max-width: 320px; }
+#resume button, button.main { background: var(--mark); border-color: var(--mark); color: #101418; font-weight: 600; }
+#approvals { max-height: 45dvh; overflow-y: auto; border-left: 5px solid var(--mark); }
+#approvals article + article { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--line); }
+#approvals pre, #stopped pre { max-height: 220px; overflow: auto; margin: 0; padding: 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 #empty { color: var(--soft); }
 aside { overflow-y: auto; border-left: 1px solid var(--line); padding: 16px 20px; }
 aside section + section { margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--line); }

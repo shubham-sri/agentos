@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/shubham-sri/agentos/internal/config"
+	"github.com/shubham-sri/agentos/internal/guard"
 	"github.com/shubham-sri/agentos/internal/store"
 )
 
@@ -34,12 +35,13 @@ type Models struct {
 	Store     *store.Store
 	Hub       *Hub
 	Log       func(kind, text string)
+	Guard     *guard.Panel
 
 	slots chan struct{}
 }
 
 func NewModels(a config.Agent, providers map[string]config.Provider, keys map[string]string, st *store.Store, hub *Hub, log func(kind, text string)) *Models {
-	return &Models{a, providers, keys, st, hub, log, make(chan struct{}, inFlight)}
+	return &Models{Agent: a, Providers: providers, Keys: keys, Store: st, Hub: hub, Log: log, slots: make(chan struct{}, inFlight)}
 }
 
 var modelTransport = func() *http.Transport {
@@ -122,6 +124,7 @@ func (m *Models) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := &call{m: m, p: p, model: "*", sent: len(body)}
+	prompt, latest := string(body), string(body)
 	if p.Format != "raw" {
 		req, err := parseRequest(body)
 		if err != nil {
@@ -142,7 +145,15 @@ func (m *Models) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if rest == "chat/completions" && req["stream"] == true && m.Agent.MaxSpendUSD > 0 {
 			body, c.dropUsage = askForUsage(body, req)
 		}
+		var all strings.Builder
+		texts(req, &all)
+		prompt, latest = all.String(), asked(req)
 	}
+	if d := m.Guard.Check(guard.Event{Kind: "model_call", Agent: m.Agent.Name, To: name, Content: prompt}); !d.Allowed() {
+		fail(403, "blocked")
+		return
+	}
+	m.Guard.Observe(m.Agent.Name, "[asked a model] "+middleOut(latest, 8<<10))
 	m.do(c, w, r, rest, body, fail)
 }
 
@@ -203,6 +214,7 @@ func (m *Models) do(c *call, w http.ResponseWriter, r *http.Request, rest string
 	m.Hub.Publish(m.Agent.Name, c.turn, "turn.start", map[string]any{"provider": c.p.Name, "model": c.model, "at": time.Now().UnixMilli()})
 	defer m.Hub.Publish(m.Agent.Name, c.turn, "turn.end", map[string]string{})
 	c.read(resp, w)
+	m.Guard.Observe(m.Agent.Name, "[the model answered] "+c.said.String())
 	c.account(resp.StatusCode)
 }
 
@@ -360,6 +372,7 @@ type call struct {
 	dropUsage bool
 	sent, got int
 	in, out   int64
+	said      strings.Builder
 }
 
 // read copies the answer to the agent and, piece by piece, to the live stream.
@@ -465,6 +478,9 @@ func (c *call) update(data []byte) {
 		update = string(data)
 	}
 	c.count(data)
+	if c.m.Guard != nil {
+		c.said.WriteString(said(data))
+	}
 	c.m.Hub.Publish(c.m.Agent.Name, c.turn, "llm.update", struct {
 		Provider string `json:"provider"`
 		Update   any    `json:"update"`

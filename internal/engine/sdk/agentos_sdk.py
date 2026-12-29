@@ -16,7 +16,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-__all__ = ["agent", "Agent", "AgentOSError", "Goal", "Message"]
+__all__ = ["agent", "Agent", "AgentOSError", "CodeResult", "Goal", "Message"]
 
 
 class AgentOSError(Exception):
@@ -46,6 +46,13 @@ class Goal:
 
     def __str__(self):
         return self.sandbox + (f"\nYour part: {self.agent}" if self.agent else "")
+
+
+@dataclasses.dataclass(frozen=True)
+class CodeResult:
+    output: str  # what the code printed, errors included
+    exit_code: int  # 0 when it worked
+    timed_out: bool
 
 
 class Agent:
@@ -96,13 +103,32 @@ class Agent:
         return self.receive(timeout, "&from=human")
 
     def send_message_to_agent(self, to, text, priority="normal"):
-        """Send to another agent. Priority is low, normal or high."""
+        """Send to another agent. Priority is low, normal or high.
+
+        Raises AgentOSError with status 403 if it is blocked. A message that the human
+        has to approve first counts as sent.
+        """
         body = json.dumps({"to": to, "text": text, "priority": priority}).encode()
         return json.loads(self._call("POST", "/v1/messages", body)[1])["id"]
 
     def send_message_to_user(self, text):
         """Send the human a result or a question."""
         return self.send_message_to_agent("user", text)
+
+    def run_code(self, language, code, files=None):
+        """Run python, bash or javascript code in a throwaway container and wait for it.
+
+        `files` maps names to text; they are in the folder /code beside the code. This
+        may wait for the human to approve it. Raises AgentOSError with status 403 if it
+        is refused or switched off.
+        """
+        body = json.dumps({"language": language, "code": code, "files": files or {}}).encode()
+        result = json.loads(self._call("POST", "/v1/code?wait=25", body, timeout=120)[1])
+        while result["status"] in ("waiting", "running"):
+            result = json.loads(self._call("GET", f"/v1/code/{result['id']}?wait=25", timeout=60)[1])
+        if result["status"] != "done":
+            raise AgentOSError(500, result["output"])
+        return CodeResult(result["output"], result["exit_code"], result["timed_out"])
 
     def save_state(self, key, value):
         """Keep any JSON value across restarts."""

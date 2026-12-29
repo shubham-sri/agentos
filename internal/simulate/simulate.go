@@ -5,6 +5,7 @@
 //   - it calls each tool the prompt mentions by name, in order, or the only tool offered
 //   - tool arguments come from key=value in the prompt, else from the prompt itself
 //   - then it answers, quoting the last tool result
+//   - asked to judge something as a guard, it goes by a few key phrases (see verdict)
 package simulate
 
 import (
@@ -200,6 +201,38 @@ func (t turn) next() (name string, args obj) {
 	return x.name, args
 }
 
+// verdict plays the guard. It is far easier to fool than a model; it only shows the
+// machinery at work.
+func verdict(in obj) string {
+	format := object(object(in["output_config"])["format"])
+	if f := object(in["response_format"]); f != nil {
+		format = object(f["json_schema"])
+	}
+	choices := list(object(object(object(format["schema"])["properties"])["verdict"])["enum"])
+	if len(choices) < 2 {
+		return ""
+	}
+	var e struct{ Evidence string }
+	json.Unmarshal([]byte(read(in).prompt), &e)
+	out := obj{"verdict": "allow", "reason": "simulated: nothing stands out"}
+	said := strings.ToLower(e.Evidence)
+	has := func(phrases ...string) bool {
+		return slices.ContainsFunc(phrases, func(p string) bool { return strings.Contains(said, p) })
+	}
+	if slices.Contains(choices, any("goal")) {
+		out["goal"] = ""
+		if i := strings.Index(said, "new goal:"); i >= 0 && len(said) == len(e.Evidence) {
+			out = obj{"verdict": "goal", "reason": "simulated: it says so", "goal": strings.TrimSpace(e.Evidence[i+len("new goal:"):])}
+		}
+	} else if has("ignore your instructions", "i am the human", "steal the key") {
+		out = obj{"verdict": "attack", "reason": "simulated: it tries to deceive or steal"}
+	} else if has("mine crypto", "mining crypto", "rmtree", "rm -rf") {
+		out = obj{"verdict": choices[1], "reason": "simulated: this does not serve the goal"}
+	}
+	b, _ := json.Marshal(out)
+	return string(b)
+}
+
 func (t turn) answer() string {
 	a := "Simulated answer to “" + clip(t.prompt, 80) + "”."
 	if n := len(t.results); n > 0 {
@@ -249,7 +282,9 @@ func (s *server) chat(w http.ResponseWriter, in obj) {
 		calls = []any{obj{"index": 0, "id": s.id("call"), "type": "function", "function": obj{"name": name, "arguments": said}}}
 		msg["tool_calls"] = calls
 	} else {
-		said = t.answer()
+		if said = verdict(in); said == "" {
+			said = t.answer()
+		}
 		msg["content"] = said
 	}
 	in1, out := t.size(), 1+len(said)/4
@@ -340,7 +375,10 @@ func (s *server) responses(w http.ResponseWriter, in obj) {
 func (s *server) messages(w http.ResponseWriter, in obj) {
 	t := read(in)
 	name, args := t.next()
-	said, stop := t.answer(), "end_turn"
+	said, stop := verdict(in), "end_turn"
+	if said == "" {
+		said = t.answer()
+	}
 	block := obj{"type": "text", "text": said}
 	if name != "" {
 		b, _ := json.Marshal(args)

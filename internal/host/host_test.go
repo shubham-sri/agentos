@@ -3,6 +3,8 @@ package host
 import (
 	"bufio"
 	"context"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +17,8 @@ import (
 	"github.com/shubham-sri/agentos/internal/store"
 )
 
+var resumed string // by the page, in a test
+
 func setup(t *testing.T) (*httptest.Server, *store.Store, *gateway.Hub) {
 	st, err := store.Open(filepath.Join(t.TempDir(), "s.db"))
 	if err != nil {
@@ -24,7 +28,10 @@ func setup(t *testing.T) (*httptest.Server, *store.Store, *gateway.Hub) {
 	hub := gateway.NewHub()
 	sb := &config.Sandbox{Name: "sb", Agents: []config.Agent{{Name: "a"}, {Name: "b"}}}
 	ctx, cancel := context.WithCancel(context.Background())
-	s := httptest.NewServer(Handler(ctx, "secret", sb, st, hub))
+	s := httptest.NewServer(Handler(ctx, "secret", sb, st, hub, Controls{
+		Stop:      func() { st.SetStopped(&store.Stop{Reason: "you pressed stop", Snapshot: "s1"}) },
+		Resume:    func(_ context.Context, id, goal string) error { resumed = id + " " + goal; return st.SetStopped(nil) },
+		Snapshots: func() ([]Snapshot, error) { return []Snapshot{{ID: "s1"}}, nil }}))
 	t.Cleanup(func() { cancel(); s.Close(); st.Close() })
 	return s, st, hub
 }
@@ -45,7 +52,8 @@ func do(t *testing.T, method, url, body string, change func(*http.Request)) *htt
 
 func TestOnlyTheHumanGetsIn(t *testing.T) {
 	s, st, _ := setup(t)
-	for _, path := range []string{"/v1/stream", "/v1/agents/a/stream", "/v1/log", "/v1/status", "POST /v1/messages", "POST /v1/goal"} {
+	for _, path := range []string{"/v1/stream", "/v1/agents/a/stream", "/v1/log", "/v1/status", "POST /v1/messages", "POST /v1/goal",
+		"POST /v1/approvals/1", "POST /v1/stop", "POST /v1/resume", "/v1/snapshots", "/v1/cards", "/v1/agents/a/card"} {
 		method := "GET"
 		if p, ok := strings.CutPrefix(path, "POST "); ok {
 			method, path = "POST", p
@@ -105,5 +113,44 @@ func TestStreamFormatAndResume(t *testing.T) {
 	time.AfterFunc(200*time.Millisecond, func() { hub.Publish("a", 8, "turn.end", struct{}{}) })
 	if live := read("/v1/stream", "", 3); len(live) != 3 || !strings.HasSuffix(live[0], ":a:8") {
 		t.Fatalf("live: %q", live)
+	}
+}
+
+func TestStopResumeAndApprovals(t *testing.T) {
+	s, st, _ := setup(t)
+	status := func() string {
+		b, _ := io.ReadAll(do(t, "GET", s.URL+"/v1/status", "", nil).Body)
+		return string(b)
+	}
+	if text := status(); !strings.Contains(text, `"stopped":null`) || !strings.Contains(text, `"approvals":[]`) || !strings.Contains(text, `"guards":[]`) {
+		t.Error(text)
+	}
+	do(t, "POST", s.URL+"/v1/stop", "{}", nil)
+	if text := status(); !strings.Contains(text, "you pressed stop") {
+		t.Error(text)
+	}
+	do(t, "POST", s.URL+"/v1/resume", `{"snapshot":"latest","goal":"g2"}`, nil)
+	if x, _ := st.Stopped(); x != nil || resumed != "latest g2" {
+		t.Error(x, resumed)
+	}
+	for i, body := range []string{`{"approve":true}`, `{"approve":false}`} {
+		id, err := st.Hold(store.Approval{Agent: "a", Kind: "message", To: "b", Priority: "normal", Text: "held"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		url := fmt.Sprintf("%s/v1/approvals/%d", s.URL, id)
+		if res := do(t, "POST", url, `{}`, nil); res.StatusCode != 400 {
+			t.Error("an empty answer counted:", res.StatusCode)
+		}
+		if res := do(t, "POST", url, body, nil); res.StatusCode != 200 {
+			t.Error(res.StatusCode)
+		}
+		if res := do(t, "POST", url, `{"approve":true}`, nil); res.StatusCode == 200 {
+			t.Error("decided twice")
+		}
+		m, _ := st.Receive(context.Background(), "b", false, 0)
+		if (m != nil) != (i == 0) || m != nil && m.Source != store.Agent {
+			t.Errorf("%+v", m)
+		}
 	}
 }

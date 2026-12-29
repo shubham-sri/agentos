@@ -13,6 +13,9 @@ import (
 	"github.com/shubham-sri/agentos/internal/config"
 )
 
+// Templates are the names Init knows.
+const Templates = "python, typescript, langgraph, claude-agent-sdk"
+
 //go:embed all:templates
 var templates embed.FS
 
@@ -24,15 +27,28 @@ goal = "Describe what your agents should achieve"
 code    = "%s"
 command = [%s]
 goal    = "Describe this agent's part"
-
-# Minimal: no internet, 0.5 CPU, 256 MB, read-only system.
+%s
+# No internet and a read-only system. The minimal profile has 0.5 CPU and 256 MB.
 # To allow specific hosts:
 #   access = { profile = "standard", allow_hosts = ["api.example.com"] }
 # To let this agent message another one in this file:
 #   access = { can_message = ["other"] }
 # To let it call a model without internet or a key (yours is read from OPENAI_API_KEY):
 #   models = ["openai/<model>"]
-access = "minimal"
+%s
+
+# Watches messages and stops agents that go against these rules. For a guard that
+# understands the goal: type = "llm" and model = "anthropic/claude-haiku-5-5"
+[guard]
+type = "rules"
+[guard.rules]
+max_messages_min = 60
+`
+
+// With a framework, the agent needs a model and more room.
+const frameworkText = `
+framework = "%s"
+models    = ["anthropic/claude-opus-5-6"]   # your key is read from ANTHROPIC_API_KEY
 `
 
 var notName = regexp.MustCompile(`[^a-z0-9]+`)
@@ -58,12 +74,15 @@ func Init(dir, template string) ([]string, error) {
 	if _, err := os.Lstat(conf); err == nil {
 		return nil, fmt.Errorf("%s already exists", conf)
 	}
-	code, command := "./agent", ""
+	code, command, more, access := "./agent", "", "", `access = "minimal"`
 	switch template {
 	case "python":
 		command = `"python", "main.py"`
 	case "typescript":
 		command = `"node", "main.ts"`
+	case "langgraph", "claude-agent-sdk":
+		command, more = `"python", "main.py"`, fmt.Sprintf(frameworkText, template)
+		access = `access = { cpus = 1.0, memory_mb = 1024, pids = 256, tmp_mb = 256 }`
 	case "":
 		code = "."
 		switch {
@@ -74,12 +93,12 @@ func Init(dir, template string) ([]string, error) {
 		case exists(dir, "requirements.txt") || exists(dir, "main.py"):
 			command = `"python", "main.py"`
 		default:
-			return nil, errors.New("no existing agent found here; start from an example with --template python or --template typescript")
+			return nil, errors.New("no existing agent found here; start from an example with --template and one of: " + Templates)
 		}
 	default:
-		return nil, fmt.Errorf("unknown template %q; use python or typescript", template)
+		return nil, fmt.Errorf("unknown template %q; use one of: %s", template, Templates)
 	}
-	files := map[string][]byte{config.FileName: fmt.Appendf(nil, tomlText, nameFrom(dir), "main", code, command)}
+	files := map[string][]byte{config.FileName: fmt.Appendf(nil, tomlText, nameFrom(dir), "main", code, command, more, access)}
 	order := []string{config.FileName}
 	if template != "" {
 		sub, err := fs.Sub(templates, "templates/"+template)

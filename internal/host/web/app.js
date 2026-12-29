@@ -79,9 +79,13 @@ function log(_, e) {
   else if (e.kind === "message" && (m = /^to you: ([^]*)/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " to ", "you"], m[1]);
   else if (e.kind === "message" && (m = /^to (\S+) \((\w+)\): ([^]*)/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " to ", m[1], m[2] === "normal" ? "" : `, ${m[2]} priority`], m[3]);
   else if (/^(refused|blocked)/.test(e.text) && e.kind !== "output") add(e.at, e.agent, "box refused", [e.agent, " was stopped by AgentOS"], e.text);
+  else if (e.kind === "message" && (m = /^held a message to (\S+)/.exec(e.text))) add(e.at, e.agent, "box", [e.agent, " wants to message ", m[1]], "Held until you decide.");
+  else if (e.kind === "code") add(e.at, e.agent, "box", [e.agent, " and code"], e.text);
+  else if (e.kind === "guard" && (m = /^guard (\S+): (\w+): ([^]*)/.exec(e.text))) add(e.at, e.agent, "box refused", ["Guard " + m[1], { log: " noted something about ", warn: " warns about ", ask: " asks you about ", block: " blocked ", stop: " stopped everything because of " }[m[2]] ?? " on ", e.agent], m[3]);
+  else if (e.kind === "guard" && /^(stopped everything|guard \S+ did not work)/.test(e.text)) add(e.at, e.agent, "box refused", [e.agent], e.text);
   else if (e.kind === "goal") add(e.at, e.agent, "box you", ["You", " changed the goal for ", e.agent], e.text.replace(/^you changed the goal: /, ""));
   else add(e.at, e.agent, "quiet", [e.agent, e.kind === "output" ? " printed" : ""], e.text, true);
-  if (e.kind === "model" || e.kind === "goal") refresh();
+  if (e.kind !== "output") refresh();
 }
 
 // What one update adds, in each provider format. Unknown ones still show as raw JSON.
@@ -134,6 +138,58 @@ function live(kind, d, id) {
   });
 }
 
+const act = async work => { $("error").textContent = ""; try { await work(); } catch (err) { $("error").textContent = err.message; } refresh(); };
+
+let held = "";
+function approvals(list) {
+  const now = list.map(a => a.id).join();
+  if (now === held) return; // leave alone what is being read
+  held = now;
+  keep(() => { $("approvals").hidden = !list.length; $("approvals").replaceChildren(...list.map(a => {
+    const box = el("article"), row = el("div", "row");
+    box.append(el("h2", "", a.kind === "code" ? `${a.agent} wants to run ${a.to} code` : `${a.agent} wants to message ${a.to}`));
+    if (a.reason) box.append(el("p", "", `Guard ${a.guard}: ${a.reason}`));
+    box.append(el("pre", "", a.text));
+    for (const [text, approve] of [["Approve", true], ["Refuse", false]]) {
+      const b = el("button", approve ? "main" : "", text);
+      b.type = "button";
+      b.onclick = () => act(() => api("/v1/approvals/" + a.id, { approve }));
+      row.append(b);
+    }
+    box.append(row);
+    return box;
+  })); });
+}
+
+let stoppedAt;
+async function stopped(s) {
+  $("stop").disabled = !!s;
+  keep(() => { $("stopped").hidden = !s; });
+  if (s?.at + s?.snapshot === stoppedAt) return;
+  stoppedAt = s?.at + s?.snapshot;
+  if (!s) return;
+  $("why").textContent = s.guard ? `Guard ${s.guard} stopped it because of ${s.agent}: ${s.reason}` : "You stopped it.";
+  $("evidence").hidden = !s.evidence;
+  $("evidence").lastElementChild.textContent = s.evidence;
+  const list = await api("/v1/snapshots").catch(() => []);
+  const when = x => new Date(x.at).toLocaleString();
+  const older = list.filter(x => x.id !== s.snapshot).reverse();
+  $("snapshot").replaceChildren(new Option("Where it stopped", "latest"), ...older.map(x => new Option(`${when(x)}: ${x.reason}`.slice(0, 90), x.id)));
+}
+
+function guards(s) {
+  const box = el("section");
+  box.append(el("h2", "", s.guards.length > 1 ? "Guards" : "Guard"));
+  if (!s.guards.length) box.append(el("p", "", "None. Nothing checks whether agents keep to the goal."));
+  for (const g of s.guards) {
+    const how = { rules: "fixed rules", llm: g.model, process: "your own program" }[g.type];
+    box.append(el("p", "", `${g.name}: ${how}, watches ${g.watches.join(", ").replaceAll("_", " ")}${g.advisory ? "; only advises" : ""}`));
+  }
+  const spent = (s.usage ?? []).filter(u => u.agent === "guard").reduce((n, u) => n + u.usd, 0);
+  if (spent) box.append(el("p", "", `Spent $${spent.toFixed(4)}`));
+  return box;
+}
+
 let busy;
 async function refresh() {
   if (busy) return;
@@ -144,12 +200,15 @@ async function refresh() {
   try { s = await api("/v1/status"); } catch { return; }
   document.title = s.sandbox + " · AgentOS";
   $("name").textContent = s.sandbox;
+  stopped(s.stopped);
+  approvals(s.approvals);
   if (document.activeElement !== $("goal")) $("goal").value = s.goal;
   $("agents").replaceChildren(...s.agents.map(a => {
     const box = el("section"), dl = el("dl"), used = (s.usage ?? []).filter(u => u.agent === a.name);
     const sum = k => used.reduce((n, u) => n + u[k], 0);
     const row = (k, v) => dl.append(el("dt", "", k), el("dd", "", v));
     row("Internet", a.network);
+    row("Runs code", { off: "no", isolated: "alone in a box", workspace: "with its files", "workspace+network": "with its files and some internet" }[a.code_execution]);
     row("Models", a.models.join(", ") || "none");
     row("Messages", ["you", ...a.can_message ?? []].join(", "));
     if (a.framework) row("Framework", a.framework);
@@ -158,10 +217,10 @@ async function refresh() {
     if (a.max_spend_usd) row("Spent", `$${sum("usd").toFixed(4)} of $${a.max_spend_usd}`);
     box.append(el("h2", "", a.name), el("p", "", a.goal), dl);
     return box;
-  }));
+  }), guards(s));
   const names = s.agents.map(a => a.name);
-  if ($("to").childElementCount !== names.length) {
-    $("to").replaceChildren(...names.map(n => el("option", "", n)));
+  if ($("to").childElementCount !== names.length + 1) {
+    $("to").replaceChildren(new Option("everyone", ""), ...names.map(n => new Option(n, n)));
     $("tabs").replaceChildren(...["all", ...names, "details"].map(n => {
       const b = el("button", "", { all: "Everyone", details: "Program output" }[n] ?? n);
       b.type = "button";
@@ -181,11 +240,13 @@ function submit(form, work) {
   form.onsubmit = async e => {
     e.preventDefault();
     $("error").textContent = "";
-    try { await work(); } catch (err) { $("error").textContent = "Not sent: " + err.message; }
+    try { await work(); } catch (err) { $("error").textContent = "That did not work: " + err.message; }
   };
 }
 submit($("send"), async () => { await api("/v1/messages", { to: $("to").value, priority: $("priority").value, text: $("text").value }); $("text").value = ""; });
 submit($("goalform"), async () => { await api("/v1/goal", { text: $("goal").value }); $("goal").blur(); });
+submit($("resume"), async () => { await api("/v1/resume", { snapshot: $("snapshot").value, goal: $("newgoal").value }); $("newgoal").value = ""; refresh(); });
+$("stop").onclick = () => act(() => api("/v1/stop", {}));
 $("text").onkeydown = e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); $("send").requestSubmit(); } };
 
 refresh();

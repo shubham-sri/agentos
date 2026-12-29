@@ -61,7 +61,7 @@ func modelRig(t *testing.T, change func(*config.Agent)) *rig {
 	}
 	log := func(kind, text string) { r.logs = append(r.logs, kind+": "+text) }
 	keys := map[string]string{"o": "real-key", "a": "real-key", "r": "real-key", "hidden": "real-key"}
-	s := httptest.NewServer(API("sb", ag, r.st, NewModels(ag, providers, keys, r.st, r.hub, log), log, func(string) {}))
+	s := httptest.NewServer(API("sb", ag, r.st, NewModels(ag, providers, keys, r.st, r.hub, log), log, func(string) {}, Extras{}))
 	t.Cleanup(s.Close)
 	r.client = client{t, s.URL}
 	return r

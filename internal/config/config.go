@@ -64,6 +64,9 @@ type Agent struct {
 	MaxSpendUSD        float64 // 0: no limit
 	AllowProviderTools bool    // tools and links that make the provider use the internet
 	Framework          string
+
+	Description   string // shown to others in the agent's card
+	CodeExecution CodeExecution
 }
 
 type Sandbox struct {
@@ -72,6 +75,12 @@ type Sandbox struct {
 	Root      string // folder holding sandbox.toml
 	Agents    []Agent
 	Providers map[string]Provider
+	Guards    []Guard
+	Notify    Notify
+	Serve     Serve
+	Peers     []Peer
+
+	Kubernetes *Kubernetes // nil: agents run in Podman on this machine
 }
 
 // StateDir holds everything AgentOS keeps between runs.
@@ -157,24 +166,24 @@ type rawFile struct {
 		MaxSpendUSD        *float64 `toml:"max_spend_usd"`
 		AllowProviderTools bool     `toml:"allow_provider_tools"`
 		Framework          string   `toml:"framework"`
+
+		Description   string        `toml:"description"`
+		CodeExecution rawCode       `toml:"code_execution"`
+		Guard         rawAgentGuard `toml:"guard"`
 	} `toml:"agents"`
 	Providers map[string]rawProvider `toml:"providers"`
-}
+	Guard     *rawGuard              `toml:"guard"`
+	Guards    []rawGuard             `toml:"guards"`
+	Notify    rawNotify              `toml:"notify"`
+	Serve     *rawServe              `toml:"serve"`
+	Peers     []rawPeer              `toml:"peers"`
 
-// Settings from the plan that this version does not enforce yet.
-var planned = map[string]string{
-	"guard": "guard", "guards": "guard", "peers": "agent card", "notify": "alert", "code_execution": "code execution",
+	Kubernetes *rawKubernetes `toml:"kubernetes"`
 }
 
 func unknownKeys(md toml.MetaData, prefix string) error {
 	for _, k := range md.Undecoded() {
-		full := prefix + k.String()
-		for _, part := range k {
-			if what, ok := planned[part]; ok {
-				return fmt.Errorf("%s: the %s feature is not built yet, so this setting would not be enforced; remove it for now", full, what)
-			}
-		}
-		return fmt.Errorf("%s: unknown setting", full)
+		return fmt.Errorf("%s: unknown setting", prefix+k.String())
 	}
 	return nil
 }
@@ -209,11 +218,6 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		if len(k) >= 3 && k[0] == "agents" && k[2] == "access" {
 			continue
 		}
-		for _, part := range k {
-			if what, ok := planned[part]; ok {
-				return nil, fmt.Errorf("%s: the %s feature is not built yet, so this setting would not be enforced; remove it for now", k, what)
-			}
-		}
 		return nil, fmt.Errorf("%s: unknown setting", k)
 	}
 	if err := checkName("sandbox.name", raw.Sandbox.Name); err != nil {
@@ -235,6 +239,13 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		names = append(names, n)
 	}
 	sort.Strings(names)
+	if sb.Peers, err = buildPeers(raw.Peers, names, root); err != nil {
+		return nil, err
+	}
+	var peers []string
+	for _, p := range sb.Peers {
+		peers = append(peers, p.Name)
+	}
 	for _, name := range names {
 		r, where := raw.Agents[name], "agents."+name
 		if err := checkName(where, name); err != nil {
@@ -262,20 +273,48 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		if err != nil {
 			return nil, err
 		}
-		if access.CanMessage, err = recipients(access.CanMessage, name, names); err != nil {
+		if access.CanMessage, err = recipients(access.CanMessage, name, names, peers); err != nil {
 			return nil, fmt.Errorf("%s.access.can_message: %w", where, err)
 		}
 		a := Agent{Name: name, Goal: r.Goal, Code: code, Command: r.Command, Image: r.Image, Env: r.Env, Access: access,
-			DefaultProvider: r.DefaultProvider, AllowProviderTools: r.AllowProviderTools, Framework: r.Framework}
+			DefaultProvider: r.DefaultProvider, AllowProviderTools: r.AllowProviderTools, Framework: r.Framework, Description: r.Description}
 		if err := a.setModels(r.Models, r.MaxSpendUSD, sb.Providers); err != nil {
 			return nil, fmt.Errorf("%s.%w", where, err)
 		}
 		sb.Agents = append(sb.Agents, a)
 	}
+	if err := buildServe(raw.Serve, sb); err != nil {
+		return nil, err
+	}
+	if err := buildGuards(raw.Guard, raw.Guards, sb); err != nil {
+		return nil, err
+	}
+	for i := range sb.Agents {
+		a := &sb.Agents[i]
+		r, where := raw.Agents[a.Name], "agents."+a.Name
+		if a.CodeExecution, err = buildCode(r.CodeExecution, r.Access.Profile, sb.readsCode(), where+".code_execution"); err != nil {
+			return nil, err
+		}
+		if n := r.Guard.DriftStrikes; n != nil {
+			if *n < 1 || len(sb.Guards) == 0 {
+				return nil, fmt.Errorf("%s.guard.drift_strikes: must be at least 1, and needs a [guard]", where)
+			}
+			for _, g := range sb.Guards {
+				g.Actions.Strikes[a.Name] = *n
+			}
+		}
+	}
+	if sb.Notify, err = buildNotify(raw.Notify); err != nil {
+		return nil, err
+	}
+	if err := buildKubernetes(raw, sb); err != nil {
+		return nil, err
+	}
 	return sb, nil
 }
 
-func recipients(list []string, self string, all []string) (out []string, err error) {
+// recipients expands "*" to every agent here. Peers are named one by one, always.
+func recipients(list []string, self string, all, peers []string) (out []string, err error) {
 	for _, to := range list {
 		switch {
 		case to == "*":
@@ -286,8 +325,8 @@ func recipients(list []string, self string, all []string) (out []string, err err
 			}
 		case to == self:
 			return nil, errors.New("an agent cannot message itself")
-		case !slices.Contains(all, to):
-			return nil, fmt.Errorf("there is no agent named %q", to)
+		case !slices.Contains(all, to) && !slices.Contains(peers, to):
+			return nil, fmt.Errorf("there is no agent or peer named %q", to)
 		default:
 			out = append(out, to)
 		}

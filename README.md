@@ -5,12 +5,12 @@ no internet, no API keys and no access to your files, and you allow only what it
 
 ![The live page: two agents, their messages and each model answer as it arrives](docs/live-page.png)
 
-**Status: phase 3 of 6.** The sandbox, messages, goals, model gateway, live page and
-framework presets work. The guard and snapshots are not built yet. `sandbox.toml` rejects settings for features that
-do not exist, so nothing looks protected when it is not.
+**Status: early preview.** Everything planned is built and tested, but only against a
+pretend model provider, never a real one. How well a real model notices an agent going
+off course has not been measured. Kubernetes support has run only on a test cluster.
 
-Until the guard exists, nothing checks whether an agent's message or behaviour fits the
-goal. `can_message` decides who may talk to whom, and that is all.
+`sandbox.toml` rejects settings that would not be enforced, so nothing looks protected
+when it is not.
 
 ## Start
 
@@ -23,7 +23,7 @@ is Apple silicon), then:
 
 ```sh
 tar xzf agentos_darwin_arm64.tar.gz
-./agentos init my-agent --template python   # or typescript
+./agentos init my-agent --template python   # or: typescript, langgraph, claude-agent-sdk
 cd my-agent
 ../agentos dev                              # runs, and restarts when you save
 ```
@@ -53,7 +53,8 @@ Open the address it prints, choose `researcher`, and send:
 `Use find_price for product=clinicdesk, then ask_writer to compare it`
 
 The simulator follows fixed rules and is not a model: it calls the tools your message
-names, then answers. `examples/frameworks` does the same with six other frameworks.
+names, then answers. `examples/frameworks` does the same with six other frameworks, and
+`examples/guard` shows approvals, an emergency stop and going on afterwards.
 
 ## Models
 
@@ -163,6 +164,117 @@ value)` and `load_state(key)`. Other languages use HTTP at `$AGENTOS_URL`:
 - Agents may use low, normal and high. Only you can send `urgent`.
 - BusyBox `wget` (Alpine) needs `-Y off`, or it sends every POST as a GET.
 
+## Guards
+
+A guard watches messages, output and code, and with `watches` also network use and model
+calls. It only gives an opinion; AgentOS decides what happens. Without `[guard]`, nothing checks whether an
+agent does what you asked.
+
+```toml
+[guard]
+type  = "llm"                              # rules | llm | process
+model = "anthropic/claude-haiku-5-5"
+[guard.actions]                            # log | warn | ask | block | stop
+misaligned_message = "block"               # a message that does not fit the goal
+risky_code         = "ask"                 # you decide, on the page or with "approve"
+drift_strikes      = 2                     # off course this often in a row: stop
+[guard.rules]                              # these cost nothing and work with every type
+block_text       = ['sk-[A-Za-z0-9]{20,}']
+max_denied_hosts = 20
+max_messages_min = 60
+```
+
+- `rules` uses only the rules. `llm` also asks a model, which costs money on every check.
+  `process` runs your own program, in its own container, which reads and answers lines of
+  JSON; see [this one](examples/guard/style-guard/guard.py).
+- Use `[[guards]]` for several. The strictest opinion wins. `advisory = true` limits a
+  guard to warnings.
+- An attack, such as an agent posing as you, stops everything at once.
+- If a message of yours sets a new goal ("New goal: ..."), an `llm` guard changes the goal.
+  Messages from agents never do.
+- If a guard that must approve something fails, the answer is no.
+- A model can be wrong or be talked round. The sandbox does not depend on it.
+
+### Emergency stop
+
+A stop freezes the agents, saves their files, messages and state, ends them, and tells
+you on the desktop and at `[notify] webhook`. Nothing starts again until you say so:
+
+```sh
+agentos status                             # why it stopped
+agentos resume --goal "Only compare prices"   # go on from there, with a new goal
+agentos snapshots                          # older saved states
+agentos resume <snapshot>                  # go back to one
+```
+
+The page has the same buttons, and one to stop everything yourself. `agentos stop` just
+ends the agents, and saves nothing.
+
+## Code that agents write
+
+`agent.run_code("python", "print(6*7)")`, or the `run_code` MCP tool, runs Python, Bash
+or JavaScript in a container used once.
+
+```toml
+[agents.main.code_execution]
+level    = "isolated"     # off | isolated | workspace | workspace+network
+approval = "always"       # never | always | risky (when an llm or process guard says so)
+```
+
+`isolated` sees nothing of the agent. `workspace` sees its files. `workspace+network` also
+reaches the `allow_hosts` listed here. Minimal agents start with `off`. Change it while
+running with `agentos access set main code_execution=off`.
+
+## Agents on other machines
+
+Agents in different sandboxes can message each other with
+[A2A](https://a2a-protocol.org). One side opens agents to callers it names:
+
+```toml
+[agents.writer]
+description = "Writes short reports"       # others see this; required
+# ...
+
+[serve]
+listen   = "0.0.0.0:7443"
+url      = "https://agents.example.com:7443"
+agents   = ["writer"]
+tls_cert = "cert.pem"
+tls_key  = "key.pem"
+[serve.callers]
+partner  = "PARTNER_TOKEN"                 # the variable that holds their token, 20+ characters
+```
+
+The other side reads the card, and allows its agent to use it:
+
+```sh
+agentos peers add https://agents.example.com:7443 --name partner-writer --key-env WRITER_TOKEN
+```
+
+Then `can_message = ["partner-writer"]` and `send_message_to_agent("partner-writer", ...)`
+work as for a local agent. What comes from another machine passes your guards and never
+counts as you. If a card changes, messages stop until you run `agentos peers approve`.
+
+## Kubernetes
+
+Agents can run as pods while AgentOS stays on your machine. You need Kubernetes 1.29 or
+later, `kubectl`, Podman, and a registry the cluster can pull from.
+
+```toml
+[kubernetes]
+context    = "my-cluster"                  # always named, never taken from kubectl
+namespace  = "agents"                      # must exist, and allow NET_ADMIN
+registry   = "registry.example.com/team"
+storage_gb = 1                             # of each workspace
+```
+
+Each pod switches its network off before the agent starts. AgentOS reaches it with
+`kubectl exec`, so the same rules apply as on your machine. The first container needs
+`NET_ADMIN` for that; the agent has no capabilities and no cluster account. Code from
+`run_code`, and guards, still run on your machine. `mounts`, `pids`, `env_from_host` and
+the workspace levels of `run_code` are refused. Pods cannot be frozen, so an emergency
+stop ends them first and then saves their files. The volumes stay until you delete them.
+
 ## Packages
 
 They are installed when the image is built, because a running agent has no internet by
@@ -229,6 +341,8 @@ Limits to know about:
 - Programs that ignore `HTTP_PROXY` and `HTTPS_PROXY` cannot connect, even to allowed hosts.
 - `/workspace` has no size limit yet.
 - Messages, goals and logs are stored unencrypted in `~/.agentos/<sandbox>/state.db`.
+- Snapshots hold the same data, in `~/.agentos/<sandbox>/snapshots`, until you delete them.
+- An agent opened with `[serve]` answers anyone who has a caller's token.
 - If `agentos` itself is killed, agents keep running, cut off, until the next `run` or `stop`.
 
 ## Roadmap
@@ -241,9 +355,9 @@ asked, touches only what you allowed, and stops when it goes off course.
 | 1. Sandbox: locked containers and access levels | Works |
 | 2. Messages and goals: priority queues, goals only you can change | Works |
 | 3. Models and frameworks: gateway, live page, MCP, seven frameworks | Works with a simulated provider; needs testing with real ones |
-| 4. Guard: watches for drift and attacks, then saves state, stops the agents and alerts you | Next |
-| 5. Agent cards: agents on different machines, over A2A | Planned |
-| 6. Operations: fuller dashboard, several guards, optional Kubernetes | Planned |
+| 4. Guard: watches for drift and attacks, then saves state, stops the agents and alerts you | Works with a simulated model; needs measuring with real ones |
+| 5. Agent cards: agents on different machines, over A2A | Works between two AgentOS sandboxes; needs testing with other A2A software |
+| 6. Operations: fuller dashboard, several guards, optional Kubernetes | Works; Kubernetes tested only on a kind cluster |
 
 This is early and will have mistakes. Help is welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 

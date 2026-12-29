@@ -23,7 +23,7 @@ jobs:
 
   containers:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,5 +32,25 @@ jobs:
         with:
           go-version-file: go.mod
       - run: podman version
-      - run: podman pull -q docker.io/library/python:3.13-slim docker.io/library/alpine:3
+      - run: podman pull -q docker.io/library/python:3.13-slim docker.io/library/alpine:3 docker.io/library/node:24-slim
       - run: make e2e
+
+  kubernetes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: scripts/kind.sh
+      - run: make build
+      - run: go test -count=1 -v -run 'TestKubernetes$' ./internal/engine/
+        env:
+          AGENTOS_E2E: 1
+          AGENTOS_E2E_KUBE: kind-agentos
+          AGENTOS_E2E_REGISTRY: localhost:5001
+      - if: failure()
+        run: kubectl --context kind-agentos -n agentos-test get pods,pvc,events -o wide
