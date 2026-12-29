@@ -61,6 +61,8 @@ func buildKubernetes(raw rawFile, sb *Sandbox) error {
 			return fmt.Errorf("%s.access.mounts: folders of this machine are not available on Kubernetes", where)
 		case x.PIDs != nil:
 			return fmt.Errorf("%s.access.pids: on Kubernetes the node sets this limit (podPidsLimit)", where)
+		case x.WorkspaceMB != nil:
+			return fmt.Errorf("%s.access.workspace_mb: on Kubernetes set kubernetes.storage_gb, the size of every workspace", where)
 		case len(x.EnvFromHost) > 0:
 			return fmt.Errorf("%s.access.env_from_host: not available on Kubernetes, where it would be readable in the pod's description", where)
 		case !slices.Contains([]string{"off", "isolated"}, a.CodeExecution.Level):

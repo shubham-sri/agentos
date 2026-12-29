@@ -34,6 +34,7 @@ type Access struct {
 	MemoryMB    int
 	PIDs        int
 	TmpMB       int
+	WorkspaceMB int // 0: no limit
 	EnvFromHost []string
 	Mounts      []Mount
 	CanMessage  []string // other agents by name; "*" is already expanded
@@ -79,6 +80,7 @@ type Sandbox struct {
 	Notify    Notify
 	Serve     Serve
 	Peers     []Peer
+	Snapshots Snapshots
 
 	Kubernetes *Kubernetes // nil: agents run in Podman on this machine
 }
@@ -121,6 +123,7 @@ type rawAccess struct {
 	MemoryMB    *int      `toml:"memory_mb"`
 	PIDs        *int      `toml:"pids"`
 	TmpMB       *int      `toml:"tmp_mb"`
+	WorkspaceMB *int      `toml:"workspace_mb"`
 	EnvFromHost []string  `toml:"env_from_host"`
 	Mounts      []string  `toml:"mounts"`
 	CanMessage  *[]string `toml:"can_message"`
@@ -177,6 +180,7 @@ type rawFile struct {
 	Notify    rawNotify              `toml:"notify"`
 	Serve     *rawServe              `toml:"serve"`
 	Peers     []rawPeer              `toml:"peers"`
+	Snapshots rawSnapshots           `toml:"snapshots"`
 
 	Kubernetes *rawKubernetes `toml:"kubernetes"`
 }
@@ -307,6 +311,9 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 	if sb.Notify, err = buildNotify(raw.Notify); err != nil {
 		return nil, err
 	}
+	if sb.Snapshots, err = buildSnapshots(raw.Snapshots); err != nil {
+		return nil, err
+	}
 	if err := buildKubernetes(raw, sb); err != nil {
 		return nil, err
 	}
@@ -376,6 +383,11 @@ func buildAccess(r rawAccess, root, where string) (Access, error) {
 		}
 		if *n.to < n.min {
 			return a, fmt.Errorf("%s.%s: must be at least %d", where, n.key, n.min)
+		}
+	}
+	if r.WorkspaceMB != nil {
+		if a.WorkspaceMB = *r.WorkspaceMB; a.WorkspaceMB < 1 {
+			return a, fmt.Errorf("%s.workspace_mb: must be at least 1; leave it out for no limit", where)
 		}
 	}
 	for _, k := range r.EnvFromHost {

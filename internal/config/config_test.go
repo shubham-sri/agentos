@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func load(t *testing.T, text string) (*Sandbox, error) {
@@ -216,5 +217,23 @@ func TestGuardDefaults(t *testing.T) {
 	}
 	if sb, err = load(t, head); err != nil || sb.Agents[0].CodeExecution.Level != "off" {
 		t.Errorf("code must be off by default: %+v %v", sb, err)
+	}
+}
+
+func TestSnapshotsAndWorkspaceLimit(t *testing.T) {
+	sb, err := load(t, head)
+	if err != nil || sb.Snapshots.Every != 5*time.Minute || sb.Snapshots.Keep != 5 || sb.Agents[0].Access.WorkspaceMB != 0 {
+		t.Errorf("%+v", err)
+	}
+	sb, err = load(t, head+"access={workspace_mb=50}\n[snapshots]\nevery='off'\n")
+	if err != nil || sb.Snapshots.Every != 0 || sb.Agents[0].Access.WorkspaceMB != 50 {
+		t.Errorf("%+v", err)
+	}
+	for _, bad := range []string{"access={workspace_mb=0}", "[snapshots]\nevery='1s'", "[snapshots]\nevery='often'", "[snapshots]\nkeep=0",
+		"[snapshots]\nevery='off'\nkeep=2", "[snapshots]\nevry='1m'",
+		"access={workspace_mb=5}\n[kubernetes]\ncontext='c'\nnamespace='n'\nregistry='r'"} {
+		if _, err := load(t, head+bad+"\n"); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }
