@@ -44,7 +44,7 @@ func setup(t *testing.T) (st *store.Store, a, b client, shown *[]string) {
 	shown = new([]string)
 	start := func(name string, can ...string) client {
 		h := API("sb", config.Agent{Name: name, Access: config.Access{Network: "none", CanMessage: can}}, st, nil,
-			func(kind, text string) { t.Log(name, kind, text) }, func(s string) { *shown = append(*shown, s) }, Extras{})
+			func(kind, text string) { t.Log(name, kind, text) }, func(s string, _ bool) { *shown = append(*shown, s) }, Extras{})
 		s := httptest.NewServer(h)
 		t.Cleanup(s.Close)
 		return client{t, s.URL}
@@ -140,9 +140,9 @@ func TestAbandonedWaitDoesNotLoseMessage(t *testing.T) {
 
 func TestProxyAnswersForLocalAPI(t *testing.T) {
 	st, _, _, _ := setup(t)
-	h := API("sb", config.Agent{Name: "a"}, st, nil, func(string, string) {}, func(string) {}, Extras{})
+	h := API("sb", config.Agent{Name: "a"}, st, nil, func(string, string) {}, func(string, bool) {}, Extras{})
 	res := httptest.NewRecorder()
-	Proxy(config.Access{Network: "none"}, h, t.Logf, func(string) {}).ServeHTTP(res, httptest.NewRequest("GET", "http://127.0.0.1:7070/v1/me", nil))
+	Proxy(config.Access{Network: "none"}, h, t.Logf, func(string) {}, nil).ServeHTTP(res, httptest.NewRequest("GET", "http://127.0.0.1:7070/v1/me", nil))
 	if res.Code != 200 || !strings.Contains(res.Body.String(), `"agent":"a"`) {
 		t.Fatal(res.Code, res.Body)
 	}

@@ -296,3 +296,88 @@ func TestSnapshotsWhenSomethingChangedAndRollback(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestRollbackTakesMarksWithTheFiles(t *testing.T) {
+	sb := setup(t, "e2e-undo-marks", agentThat("a", "steps", ""))
+	sb.Snapshots.Every = 2 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st, err := OpenStore(sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var out syncBuffer
+	defer func() { t.Log("\n" + out.String()) }()
+	done := make(chan error, 1)
+	go func() { done <- RunWith(ctx, sb, NewOutput(&out), Options{Wait: true}) }()
+	// step sends a message, and returns the first automatic snapshot of the running
+	// agent that has what it wrote.
+	step := func(m store.Message) saved {
+		t.Helper()
+		if _, err := st.Send(m); err != nil {
+			t.Fatal(err)
+		}
+		waitFor(t, &out, "WROTE "+m.Text)
+		after := time.Now()
+		var s saved
+		waitUntil(t, "a snapshot", 30*time.Second, func() bool {
+			list, _ := savedStates(sb)
+			if len(list) > 0 {
+				s = list[len(list)-1]
+			}
+			return s.Auto && s.At.After(after)
+		})
+		return s
+	}
+	clean := step(store.Message{Source: store.Human, From: store.Human, To: "a", Priority: "normal", Text: "clean"})
+	dirty := step(store.Message{Source: store.Agent, From: "partner", To: "a", Priority: "normal", Text: "dirty", Outside: true})
+	step(store.Message{Source: store.Human, From: store.Human, To: "a", Priority: "normal", Text: "later"})
+	for _, c := range []struct {
+		to     saved
+		note   string
+		marked bool
+	}{{dirty, "dirty", true}, {clean, "clean", false}, {dirty, "dirty", true}} {
+		if _, _, err := Rollback(ctx, sb, st, c.to.id); err != nil {
+			t.Fatal(err)
+		}
+		if m, err := st.Marked("a"); err != nil || (m != nil) != c.marked {
+			t.Errorf("back at %s: mark %v, %v", c.note, m, err)
+		}
+		before := len(out.String())
+		if _, err := ResumeOrTell(ctx, sb, st, "latest", ""); err != nil {
+			t.Fatal(err)
+		}
+		waitUntil(t, "NOTE "+c.note, 30*time.Second, func() bool { return strings.Contains(out.String()[before:], "NOTE "+c.note) })
+		if m, _ := st.Marked("a"); (m != nil) != c.marked {
+			t.Errorf("running from %s: mark %v", c.note, m)
+		}
+	}
+	cancel()
+	<-done
+}
+
+func TestResetKeepsTheLimit(t *testing.T) {
+	sb := setup(t, "e2e-reset", agentThat("a", "noter", ""))
+	sb.Agents[0].Access.WorkspaceMB = 30
+	if _, err := run(t, sb, time.Minute); err != nil {
+		if strings.Contains(err.Error(), "cannot limit") {
+			t.Skip("this Podman cannot limit a workspace, and said so")
+		}
+		t.Fatal(err)
+	}
+	st, err := OpenStore(sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := Reset(t.Context(), sb, st); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := run(t, sb, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	if bytes, files, err := room(t.Context(), dirOf(t, sb), sb.Name, workspace(sb.Name, "a")); err != nil || bytes != 30<<20 || files != 30*filesPerMB {
+		t.Error(bytes, files, err)
+	}
+}

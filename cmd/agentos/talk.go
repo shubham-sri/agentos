@@ -112,6 +112,9 @@ func inbox(st *store.Store, out *engine.Output) error {
 		if t, err := time.Parse(time.RFC3339, at); err == nil {
 			at = t.Local().Format("2006-01-02 15:04")
 		}
+		if m.Outside {
+			at += " (outside content)"
+		}
 		out.Line(at+" "+m.From, m.Text)
 	}
 	return nil
@@ -164,6 +167,13 @@ func status(ctx context.Context, sb *config.Sandbox, st *store.Store, out *engin
 			state = "running"
 		}
 		fmt.Printf("%-32s %-8s network: %-10s code: %s\n", a.Name, state, a.Access.Network, engine.CodeLevel(a, st))
+		m, err := st.Marked(a.Name)
+		if err != nil {
+			return err
+		}
+		if m != nil {
+			out.Line(a.Name, "outside content since "+m.At.Format("2006-01-02 15:04")+": "+m.Reason)
+		}
 	}
 	waiting, err := st.Waiting()
 	if err != nil {
@@ -189,12 +199,21 @@ func approvals(st *store.Store, out *engine.Output) error {
 	}
 	for _, a := range list {
 		what := "a message to " + a.To
-		if a.Kind == "code" {
+		switch a.Kind {
+		case "code":
 			what = "wants to run code"
+		case "host":
+			what = "wants a connection"
 		}
 		who := fmt.Sprintf("%d %s %s", a.ID, a.Agent, what)
 		if a.Reason != "" {
 			out.Line(who, "why it was held: "+a.Reason)
+		}
+		if a.Outside {
+			out.Line(who, "it may have read text from outside, and may be doing what that said")
+		}
+		if a.Kind != "code" {
+			out.Line(who, "if you approve, it may turn to "+a.To+" from now on")
 		}
 		out.Line(who, a.Text) // all of it: you decide on what you see
 	}
@@ -234,6 +253,21 @@ func access(sb *config.Sandbox, st *store.Store, args []string) error {
 		}
 	}
 	return errors.New("use: agentos access, or agentos access set <agent> code_execution=<level>; anything else is set in sandbox.toml")
+}
+
+func reset(ctx context.Context, sb *config.Sandbox, st *store.Store, yes bool) error {
+	if !yes {
+		names, err := agentNames(sb, "")
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("this deletes the workspace files, messages, saved state and approvals of %s; goals, logs and snapshots stay. To go ahead: agentos reset --yes", strings.Join(names, ", "))
+	}
+	if err := engine.Reset(ctx, sb, st); err != nil {
+		return err
+	}
+	fmt.Println("reset; agents start with empty workspaces and no outside content")
+	return nil
 }
 
 func snapshots(sb *config.Sandbox, out *engine.Output) error {

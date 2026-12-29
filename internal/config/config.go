@@ -68,6 +68,7 @@ type Agent struct {
 
 	Description   string // shown to others in the agent's card
 	CodeExecution CodeExecution
+	AfterOutside  AfterOutside
 }
 
 type Sandbox struct {
@@ -173,6 +174,7 @@ type rawFile struct {
 		Description   string        `toml:"description"`
 		CodeExecution rawCode       `toml:"code_execution"`
 		Guard         rawAgentGuard `toml:"guard"`
+		AfterOutside  rawOutside    `toml:"after_outside_content"`
 	} `toml:"agents"`
 	Providers map[string]rawProvider `toml:"providers"`
 	Guard     *rawGuard              `toml:"guard"`
@@ -217,9 +219,9 @@ func checkName(where, name string) error {
 }
 
 func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
-	// Keys inside access are checked by rawAccess, and reported here as undecoded.
+	// Keys inside these two are checked where they are read, and reported here as undecoded.
 	for _, k := range md.Undecoded() {
-		if len(k) >= 3 && k[0] == "agents" && k[2] == "access" {
+		if len(k) >= 3 && k[0] == "agents" && (k[2] == "access" || k[2] == "after_outside_content") {
 			continue
 		}
 		return nil, fmt.Errorf("%s: unknown setting", k)
@@ -282,6 +284,9 @@ func build(raw rawFile, md toml.MetaData, root string) (*Sandbox, error) {
 		}
 		a := Agent{Name: name, Goal: r.Goal, Code: code, Command: r.Command, Image: r.Image, Env: r.Env, Access: access,
 			DefaultProvider: r.DefaultProvider, AllowProviderTools: r.AllowProviderTools, Framework: r.Framework, Description: r.Description}
+		if a.AfterOutside, err = buildOutside(r.AfterOutside, where+".after_outside_content"); err != nil {
+			return nil, err
+		}
 		if err := a.setModels(r.Models, r.MaxSpendUSD, sb.Providers); err != nil {
 			return nil, fmt.Errorf("%s.%w", where, err)
 		}

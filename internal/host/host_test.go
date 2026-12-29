@@ -154,3 +154,25 @@ func TestStopResumeAndApprovals(t *testing.T) {
 		}
 	}
 }
+
+func TestStatusShowsOutsideContent(t *testing.T) {
+	s, st, _ := setup(t)
+	st.Mark("a", "connected to example.com:443")
+	id, _, err := st.AskHost(store.Approval{Agent: "a", To: "new.example:443", Text: "connect to new.example:443"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := io.ReadAll(do(t, "GET", s.URL+"/v1/status", "", nil).Body)
+	for _, want := range []string{`"reason":"connected to example.com:443"`, `"outside_content":null`, `"kind":"host","to":"new.example:443"`, `"outside_content":true`} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("missing %s in %s", want, b)
+		}
+	}
+	do(t, "POST", fmt.Sprintf("%s/v1/approvals/%d", s.URL, id), `{"approve":true}`, nil)
+	if ok, _ := st.Contact("a", store.ToHost, "new.example:443"); !ok {
+		t.Error("the page's approval did not count")
+	}
+	if e, _ := st.Events(-1, "a", 9); len(e) != 1 || e[0].Text != "you approved connections to new.example:443" {
+		t.Errorf("%+v", e)
+	}
+}

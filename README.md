@@ -119,7 +119,8 @@ event: llm.update
 data: {"provider":"openai","update":{...the provider's JSON...}}
 ```
 
-`turn.start` and `turn.end` mark each model call. Send the last `id` as `Last-Event-ID`
+`turn.start` and `turn.end` mark each model call, and `outside` the moment an agent is
+marked for [outside content](#outside-content). Send the last `id` as `Last-Event-ID`
 to go on after a break, or add `?from=start` for everything still kept. The port differs
 if 7080 is taken.
 
@@ -156,7 +157,7 @@ value)` and `load_state(key)`. Other languages use HTTP at `$AGENTOS_URL`:
 |---|---|
 | `GET /v1/messages/next?wait=20` | Next message as JSON, or 204 if none came in 20 seconds. Add `&from=human` for yours only |
 | `POST /v1/messages` | Send `{"to": "writer", "text": "...", "priority": "high"}`. Use `"to": "user"` to reach you |
-| `GET /v1/goal`, `GET /v1/me` | The current goal; the agent's name and access |
+| `GET /v1/goal`, `GET /v1/me` | The current goal; the agent's name, access and outside-content mark |
 | `GET`, `PUT /v1/state/<key>` | Saved text, private to each agent |
 
 - Asking for the next message marks the last one as done. An agent that crashes first gets
@@ -233,7 +234,54 @@ max_mb = 2048        # for all automatic ones, on your disk. More files than tha
 
 Some things cannot be taken back: money spent, the log, messages to agents elsewhere and
 their answers, and anything done on the internet or in folders under `mounts`. An
-approval you gave since then may ask you again.
+approval you gave since then may ask you again. Marks for [outside content](#outside-content)
+go back together with the files.
+
+## Outside content
+
+Text from outside can carry instructions that trick an agent. AgentOS marks an agent just
+before it gets such text, and from then on marks every message it sends. This is the
+kernel's work: it needs no guard and no model, and agents cannot change it.
+
+An agent is marked when:
+
+- a host answers it, or code it runs, through the proxy
+- it takes a marked message; every message from another sandbox is marked
+- it starts with a folder of your machine in `mounts`, or another agent can write to its code
+- it calls a model with the provider's internet tools, or calls a `raw` provider
+
+Your own messages and goals mark nobody. A marked agent then follows these rules:
+
+```toml
+[agents.main.after_outside_content]        # allow | ask | block
+new_hosts         = "ask"                  # these are the defaults
+new_agents        = "ask"
+code_with_network = "block"                # run_code at level workspace+network
+```
+
+`after_outside_content = "allow"` sets all three.
+
+- A host is a name and port. It is new if this agent had not tried to connect to it before
+  it was marked and you have not approved it, even if `allow_hosts` lists it. So **an agent
+  that needs two hosts asks you about the second one**. Approve it once, or set `new_hosts`.
+- An agent, here or elsewhere, is new if this one had not messaged it before the mark, had
+  no message from it, and you have not approved it.
+- A held message is delivered when you approve it. A held connection waits 20 seconds for
+  you and then fails, so nothing hangs; the agent can try again later. Your approval counts
+  for that agent and that host and port, or that recipient, until a reset. If you refuse a
+  host, the agent cannot ask again until the next run.
+- The provider's internet tools can reach any host, so they count as one new host.
+
+The page, `agentos status`, `agentos approvals` and `agentos inbox` show the mark. Agents
+see it as `message.outside_content` and `agent.outside_content()`, or in the JSON of
+`/v1/messages/next` and `/v1/me`.
+
+The mark stays after a restart, because the agent's files may hold what it read. It goes
+when you go back to a snapshot from before it, or start afresh:
+
+```sh
+agentos reset --yes     # empties workspaces, messages, saved state and approvals
+```
 
 ## Code that agents write
 
@@ -249,6 +297,9 @@ approval = "always"       # never | always | risky (when an llm or process guard
 `isolated` sees nothing of the agent. `workspace` sees its files. `workspace+network` also
 reaches the `allow_hosts` listed here. Minimal agents start with `off`. Change it while
 running with `agentos access set main code_execution=off`.
+
+Code that connects to a host marks its agent as having outside content. By default the
+agent can then run no more code with network access: set `code_with_network` to change that.
 
 ## Agents on other machines
 
@@ -380,6 +431,9 @@ Limits to know about:
 - `/workspace` has no size limit unless you set `workspace_mb`, which many machines cannot do.
 - Messages, goals and logs are stored unencrypted in `~/.agentos/<sandbox>/state.db`.
 - Snapshots hold the same data and the agents' files, in `~/.agentos/<sandbox>/snapshots`.
+- The outside-content mark says where text may have come from, not whether it is harmful. It
+  does not see what your code, packages or images contain, a model that searches the internet
+  without being asked to, or a peer's description in `sandbox.toml`.
 - An agent opened with `[serve]` answers anyone who has a caller's token.
 - If the watchdog is killed too, or your machine loses power or its connection while pods
   run on Kubernetes, agents keep running, cut off, until the next `run` or `stop`.

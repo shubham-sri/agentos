@@ -223,6 +223,7 @@ func finishReplacing(ctx context.Context, dir string, sb *config.Sandbox, st *st
 	if err != nil {
 		return fail(err)
 	}
+	var restored []string // whose marks go back too, as their files do
 	for _, e := range entries {
 		agent, ok := strings.CutSuffix(e.Name(), ".tar")
 		if !ok {
@@ -235,6 +236,7 @@ func finishReplacing(ctx context.Context, dir string, sb *config.Sandbox, st *st
 			}
 		}
 		if k := kubeOf(sb); k != nil {
+			restored = append(restored, agent)
 			if err := k.restore(ctx, agent, file); err != nil {
 				return fail(err)
 			}
@@ -249,6 +251,7 @@ func finishReplacing(ctx context.Context, dir string, sb *config.Sandbox, st *st
 		}
 		if err == nil {
 			_, err = podman.Run(ctx, "volume", "import", vol, file)
+			restored = append(restored, agent)
 		}
 		if err != nil {
 			return fail(err)
@@ -256,7 +259,7 @@ func finishReplacing(ctx context.Context, dir string, sb *config.Sandbox, st *st
 	}
 	db := filepath.Join(from, "state.db")
 	if _, err := os.Stat(db); err == nil {
-		if err := st.Restore(db); err != nil {
+		if err := st.Restore(db, restored...); err != nil {
 			return fail(err)
 		}
 	}

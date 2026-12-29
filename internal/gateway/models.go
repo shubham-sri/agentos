@@ -36,12 +36,13 @@ type Models struct {
 	Hub       *Hub
 	Log       func(kind, text string)
 	Guard     *guard.Panel
+	Rules     *Rules
 
 	slots chan struct{}
 }
 
 func NewModels(a config.Agent, providers map[string]config.Provider, keys map[string]string, st *store.Store, hub *Hub, log func(kind, text string)) *Models {
-	return &Models{Agent: a, Providers: providers, Keys: keys, Store: st, Hub: hub, Log: log, slots: make(chan struct{}, inFlight)}
+	return &Models{Agent: a, Providers: providers, Keys: keys, Store: st, Hub: hub, Log: log, Rules: &Rules{Agent: a, Store: st, Log: log}, slots: make(chan struct{}, inFlight)}
 }
 
 var modelTransport = func() *http.Transport {
@@ -124,6 +125,9 @@ func (m *Models) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := &call{m: m, p: p, model: "*", sent: len(body)}
+	if p.Format == "raw" { // nobody can see what it does
+		c.outside = "the raw provider " + name
+	}
 	prompt, latest := string(body), string(body)
 	if p.Format != "raw" {
 		req, err := parseRequest(body)
@@ -136,9 +140,21 @@ func (m *Models) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(403, "model %q is not in this agent's models", clip(c.model, 80))
 			return
 		}
-		if !m.Agent.AllowProviderTools {
-			if err := usesInternet(p.Format, req); err != nil {
+		if err := usesInternet(p.Format, req); err != nil {
+			if !m.Agent.AllowProviderTools {
 				fail(403, "%v; set allow_provider_tools = true to permit it", err)
+				return
+			}
+			c.outside = "a model at " + name + " that could use the internet"
+			switch answer, err := m.Rules.providerTools(r.Context(), name); {
+			case err != nil:
+				fail(500, "internal error")
+				return
+			case answer == hostWaits:
+				fail(403, "the provider's internet tools wait for the human's approval after outside content; try again later")
+				return
+			case answer == hostRefused:
+				fail(403, "the provider's internet tools are not allowed after reading text from outside")
 				return
 			}
 		}
@@ -202,6 +218,12 @@ func (m *Models) do(c *call, w http.ResponseWriter, r *http.Request, rest string
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 		fail(http.StatusBadGateway, "provider %q answered with a redirect; correct its base_url", c.p.Name)
 		return
+	}
+	if c.outside != "" {
+		if err := m.Rules.Mark(c.outside); err != nil {
+			fail(500, "internal error")
+			return
+		}
 	}
 	for k, v := range resp.Header {
 		if !slices.Contains(hopHeaders, k) && k != "Set-Cookie" && !(c.dropUsage && k == "Content-Length") {
@@ -370,6 +392,7 @@ type call struct {
 	model     string
 	turn      int64
 	dropUsage bool
+	outside   string // why the answer may carry text from outside; empty: it does not
 	sent, got int
 	in, out   int64
 	said      strings.Builder

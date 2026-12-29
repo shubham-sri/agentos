@@ -2,6 +2,7 @@ package engine
 
 import (
 	"archive/tar"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -103,5 +104,53 @@ func TestFits(t *testing.T) {
 	os.Truncate(file, 1<<20)
 	if err := fits(file, 0); err == nil {
 		t.Error("half a file was accepted")
+	}
+}
+
+// Even if agents could not be held still, as on Kubernetes, a snapshot must not hold
+// files with outside content beside a database that says there is none.
+func TestSnapshotHasEveryMarkMadeWhileFilesAreCopied(t *testing.T) {
+	t.Setenv("AGENTOS_HOME", filepath.Join(t.TempDir(), "state"))
+	bin := t.TempDir()
+	copying, goOn := filepath.Join(bin, "copying"), filepath.Join(bin, "go-on")
+	script := `#!/bin/sh
+case "$1 $2" in
+"volume ls") echo there;;
+"volume export") touch '` + copying + `'; while [ ! -e '` + goOn + `' ]; do sleep 0.1; done; touch "$5";;
+*) exit 1;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "podman"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	sb := &config.Sandbox{Name: "s", Root: "/x", Agents: []config.Agent{{Name: "a"}}}
+	st, err := OpenStore(sb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	done := make(chan error, 1)
+	go func() {
+		_, err := saveSnapshot(context.Background(), dirOf(t, sb), sb, st, store.Stop{At: time.Now()}, false)
+		done <- err
+	}()
+	waitUntil(t, "the copy", 10*time.Second, func() bool { _, err := os.Stat(copying); return err == nil })
+	st.Mark("a", "it read a page")
+	os.WriteFile(goOn, nil, 0o600)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	list, _ := savedStates(sb)
+	if len(list) != 1 {
+		t.Fatal(list)
+	}
+	old, err := store.Open(filepath.Join(list[0].dir, "state.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer old.Close()
+	if m, err := old.Marked("a"); m == nil {
+		t.Error("the mark is missing", err)
 	}
 }

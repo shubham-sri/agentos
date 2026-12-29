@@ -46,7 +46,7 @@ const usage = `AgentOS runs AI agents in locked containers.
   agentos logs [--follow] [--agent name]
   agentos ui          show the address of the page to watch and steer a running sandbox
 
-  agentos approvals   show messages and code that wait for your decision
+  agentos approvals   show messages, connections and code that wait for your decision
   agentos approve <number>
   agentos refuse <number>
   agentos access      show what each agent may do
@@ -59,6 +59,8 @@ const usage = `AgentOS runs AI agents in locked containers.
                       stop everything and go back: files, saved state, messages and
                       goals. A time is like 14:30, "2026-01-31 14:30", or 20m for that
                       long ago
+  agentos reset --yes empty the workspaces and forget messages, saved state and approvals,
+                      and with them the mark for outside content
 
   agentos cards [--toml]
                       show the cards of the agents under [serve], for others to use
@@ -97,7 +99,7 @@ func command(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	file := fs.String("f", config.FileName, "sandbox file")
 	var template, to, priority, agent, newGoal, name, keyEnv, caFile, card string
-	var follow, exitOnStop, asTOML bool
+	var follow, exitOnStop, asTOML, yes bool
 	var port int
 	switch args[0] {
 	case "init":
@@ -107,6 +109,8 @@ func command(ctx context.Context, args []string) error {
 		fs.StringVar(&priority, "priority", "normal", "low, normal, high or urgent")
 	case "run":
 		fs.BoolVar(&exitOnStop, "exit-on-stop", false, "exit after an emergency stop instead of waiting to be resumed")
+	case "reset":
+		fs.BoolVar(&yes, "yes", false, "really delete")
 	case "cards":
 		fs.BoolVar(&asTOML, "toml", false, "as entries for someone else's sandbox.toml")
 	case "peers":
@@ -154,6 +158,7 @@ func command(ctx context.Context, args []string) error {
 			return peers(ctx, sb, st, out, *file, rest, config.Peer{Name: name, KeyEnv: keyEnv, CAFile: caFile, CardSHA256: card})
 		},
 		"rollback":  func(sb *config.Sandbox, st *store.Store) error { return rollback(ctx, sb, st, rest) },
+		"reset":     func(sb *config.Sandbox, st *store.Store) error { return reset(ctx, sb, st, yes) },
 		"cards":     func(sb *config.Sandbox, _ *store.Store) error { return cards(sb, asTOML) },
 		"snapshots": func(sb *config.Sandbox, _ *store.Store) error { return snapshots(sb, out) },
 		"status":    func(sb *config.Sandbox, st *store.Store) error { return status(ctx, sb, st, out) },

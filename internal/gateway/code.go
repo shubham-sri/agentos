@@ -119,6 +119,14 @@ func (a *api) runCode(w http.ResponseWriter, r *http.Request) error {
 	if err := in.check(policy); err != nil {
 		return err
 	}
+	rule, err := a.x.Rules.code(policy.Level)
+	if err != nil {
+		return err
+	}
+	if rule == "block" {
+		a.log("code", "refused code with network access, as it may have read text from outside")
+		return blockedByRule("code with network access")
+	}
 	run, err := a.x.Code.open()
 	if err != nil {
 		return err
@@ -128,6 +136,11 @@ func (a *api) runCode(w http.ResponseWriter, r *http.Request) error {
 	if hold && policy.Approval == "never" || !hold && !d.Allowed() {
 		a.x.Code.end(run, CodeResult{Status: "refused"})
 		return errBlocked
+	}
+	if rule == "ask" && d.Allowed() {
+		if hold = true; d.Reason == "" {
+			d.Reason = "it has network access, and the agent may have read text from outside"
+		}
 	}
 	id := int64(0)
 	if hold {
@@ -164,6 +177,12 @@ func (a *api) execute(run *codeRun, in CodeRequest, policy config.CodeExecution,
 			}
 		}
 		c.set(run, "running")
+	}
+	// The agent may have been marked while this waited.
+	if rule, err := a.x.Rules.code(policy.Level); err != nil || rule == "block" || rule == "ask" && approval == 0 {
+		a.log("code", "refused code with network access, as the agent may have read text from outside since it asked")
+		c.end(run, CodeResult{Status: "refused"})
+		return
 	}
 	a.log("code", fmt.Sprintf("runs %s code (%s): %s", in.Language, policy.Level, clip(strings.Join(strings.Fields(in.Code), " "), 200)))
 	res, err := c.Run(c.Ctx, in, policy)

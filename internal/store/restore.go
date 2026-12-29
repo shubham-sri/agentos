@@ -17,11 +17,12 @@ var notRestored = []string{
 	"goals",  // keeps its history: each old one that differs is set again
 	"seeds",  // what sandbox.toml says
 	"meta",   // see keptMeta
+	"marks",  // go back only together with the files of their agent
 }
 
 // Decisions of the human that going back must not undo: the stop itself, what code
-// may do in this run, and which cards of others are trusted.
-const keptMeta = "(key='stopped' OR key LIKE 'code:%' OR key LIKE 'card:%')"
+// may do in this run, and which cards of others are trusted. And what belongs to tasks.
+const keptMeta = "(key='stopped' OR key LIKE 'code:%' OR key LIKE 'card:%' OR key LIKE 'context:%' OR key LIKE 'task:%')"
 
 const latestGoals = "SELECT agent, text FROM %[1]s.goals g WHERE version=(SELECT max(version) FROM %[1]s.goals WHERE agent=g.agent)"
 
@@ -54,9 +55,14 @@ func columns(q querier, schema, table string) ([]string, error) {
 }
 
 // Restore brings back queues, saved state, approvals and goals from a copy. The log and
-// the record of what was spent stay as they are, so going back never hides either. The
-// copy may be from an older version, with fewer columns or tables.
-func (s *Store) Restore(path string) error {
+// the record of what was spent stay as they are, so going back never hides either. Marks
+// go back only for the agents in restored, whose files went back too. Others stay marked.
+func (s *Store) Restore(path string, restored ...string) error {
+	path, done, err := upToDate(path)
+	if err != nil {
+		return err
+	}
+	defer done()
 	if _, err := s.db.Exec("ATTACH DATABASE ? AS old", path); err != nil {
 		return err
 	}
@@ -69,9 +75,6 @@ func (s *Store) Restore(path string) error {
 		there, err := tables(t, "old")
 		if err != nil {
 			return err
-		}
-		if !slices.Contains(there, "messages") {
-			return fmt.Errorf("%s is not a saved state", path)
 		}
 		var run []string
 		for _, table := range here {
@@ -89,7 +92,10 @@ func (s *Store) Restore(path string) error {
 			both := strings.Join(slices.DeleteFunc(now, func(c string) bool { return !slices.Contains(old, c) }), ", ")
 			run = append(run, "DELETE FROM main."+table, "INSERT INTO main."+table+"("+both+") SELECT "+both+" FROM old."+table)
 		}
-		run = append(run, "DELETE FROM main.meta WHERE NOT "+keptMeta, "INSERT INTO main.meta SELECT * FROM old.meta WHERE NOT "+keptMeta,
+		if err := unmark(t, restored); err != nil {
+			return err
+		}
+		run = append(run, "INSERT OR IGNORE INTO main.marks SELECT * FROM old.marks", "DELETE FROM main.meta WHERE NOT "+keptMeta, "INSERT INTO main.meta SELECT * FROM old.meta WHERE NOT "+keptMeta,
 			`INSERT INTO main.goals(at,agent,text,origin) SELECT `+fmt.Sprint(now())+`, o.agent, o.text, 'snapshot' FROM (`+fmt.Sprintf(latestGoals, "old")+`) o
 			 WHERE o.text!=coalesce((SELECT text FROM main.goals g WHERE g.agent=o.agent ORDER BY version DESC LIMIT 1),'')`)
 		for _, q := range run {
@@ -113,7 +119,8 @@ func (s *Store) Signature() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	queries := []string{fmt.Sprintf(latestGoals, "main") + " ORDER BY agent", "SELECT key, value FROM meta WHERE NOT " + keptMeta + " ORDER BY key"}
+	queries := []string{fmt.Sprintf(latestGoals, "main") + " ORDER BY agent", "SELECT key, value FROM meta WHERE NOT " + keptMeta + " ORDER BY key",
+		"SELECT agent, reason FROM marks ORDER BY agent"}
 	for _, table := range all {
 		if !slices.Contains(notRestored, table) {
 			cols, err := columns(t, "main", table)
