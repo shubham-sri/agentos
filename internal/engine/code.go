@@ -97,6 +97,8 @@ func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequ
 	if c.Level == "isolated" {
 		args = append(args, "--workdir=/code")
 	} else {
+		r.files.RLock() // snapshots wait for it to end, and it for them
+		defer r.files.RUnlock()
 		args = append(args, "--workdir=/workspace", "-v", workspace(r.sb.Name, agent)+":/workspace")
 	}
 	if c.Level == "workspace+network" {

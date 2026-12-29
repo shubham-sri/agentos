@@ -242,14 +242,35 @@ func snapshots(sb *config.Sandbox, out *engine.Output) error {
 		return err
 	}
 	if len(list) == 0 {
-		fmt.Println("no snapshots; one is saved at every emergency stop")
+		fmt.Println("no snapshots yet")
 	}
 	for _, s := range list {
 		who := s.Guard + " stopped " + s.Agent
-		if s.Guard == "" {
+		if s.Auto {
+			who = "automatic"
+		} else if s.Guard == "" {
 			who = "you"
 		}
 		out.Line(s.ID+" "+who, s.Reason)
 	}
+	return nil
+}
+
+func rollback(ctx context.Context, sb *config.Sandbox, st *store.Store, args []string) error {
+	if len(args) > 1 {
+		return errors.New(`rollback takes one snapshot or time; put a date with a time in quotes`)
+	}
+	what := "latest"
+	if len(args) == 1 {
+		what = args[0]
+	}
+	id, undo, err := engine.Rollback(ctx, sb, st, what)
+	if undo != "" {
+		fmt.Println("the state until now is saved as snapshot " + undo + "; to take this back: agentos rollback " + undo)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println("everything is back at snapshot " + id + " and stopped. To go on: agentos resume")
 	return nil
 }

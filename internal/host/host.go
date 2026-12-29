@@ -42,7 +42,8 @@ type Controls struct {
 
 // Snapshot is a saved state that can be resumed, and why it was saved.
 type Snapshot struct {
-	ID string `json:"id"`
+	ID   string `json:"id"`
+	Auto bool   `json:"auto"` // saved because something changed, not at a stop
 	store.Stop
 }
 

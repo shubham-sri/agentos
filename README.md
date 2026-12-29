@@ -203,12 +203,37 @@ you on the desktop and at `[notify] webhook`. Nothing starts again until you say
 ```sh
 agentos status                             # why it stopped
 agentos resume --goal "Only compare prices"   # go on from there, with a new goal
-agentos snapshots                          # older saved states
-agentos resume <snapshot>                  # go back to one
 ```
 
 The page has the same buttons, and one to stop everything yourself. `agentos stop` just
 ends the agents, and saves nothing.
+
+### Going back
+
+AgentOS also saves a snapshot by itself when files, saved state, messages, approvals or
+goals changed. It checks before the agents start and then every five minutes, and holds
+them still while it copies. Going back works at any time, also while agents run:
+
+```sh
+agentos snapshots
+agentos rollback 14:30                     # or 20m for that long ago, a snapshot, or latest
+agentos resume --goal "Only compare prices"
+```
+
+`rollback` stops everything, saves the present state, and puts back the older one. It
+prints the command that takes this back. On the page, stop everything and choose what to
+go on from.
+
+```toml
+[snapshots]
+every  = "5m"        # or "off"
+keep   = 5           # automatic ones; the last 10 from stops and rollbacks are kept too
+max_mb = 2048        # for all automatic ones, on your disk. More files than that: none is saved
+```
+
+Some things cannot be taken back: money spent, the log, messages to agents elsewhere and
+their answers, and anything done on the internet or in folders under `mounts`. An
+approval you gave since then may ask you again.
 
 ## Code that agents write
 
@@ -272,8 +297,10 @@ Each pod switches its network off before the agent starts. AgentOS reaches it wi
 `kubectl exec`, so the same rules apply as on your machine. The first container needs
 `NET_ADMIN` for that; the agent has no capabilities and no cluster account. Code from
 `run_code`, and guards, still run on your machine. `mounts`, `pids`, `env_from_host` and
-the workspace levels of `run_code` are refused. Pods cannot be frozen, so an emergency
-stop ends them first and then saves their files. The volumes stay until you delete them.
+the workspace levels of `run_code` are refused; `storage_gb` replaces `workspace_mb`. Pods
+cannot be frozen, so an emergency stop ends them first and then saves their files, and
+automatic snapshots are taken only before the agents start, which delays that a little.
+The volumes stay until you delete them.
 
 ## Packages
 
@@ -303,6 +330,7 @@ cpus          = 1.0
 memory_mb     = 512
 pids          = 128
 tmp_mb        = 64
+workspace_mb  = 500                # size of /workspace; no limit if left out, see below
 env_from_host = ["MY_API_KEY"]     # the agent can read this value
 mounts        = ["./data:/data:ro"]
 can_message   = ["writer"]         # agents it may message; "*" means all
@@ -320,15 +348,25 @@ message every agent in the sandbox.
 Inside the container:
 
 - `/agent` is a read-only copy of your code, without `.git`, `node_modules` and virtual environments
-- `/workspace` is kept between runs, in the Podman volume `agentos.<sandbox>.<agent>.workspace`
+- `/workspace` is kept between runs, in the Podman volume `agentos.<sandbox>.<agent>.workspace`.
+  A full one gives "no space left" to that agent only
 - `/tmp` is emptied after each run
 - `/opt/agentos` holds the Python SDK, read-only
+
+`workspace_mb` needs Podman running as root, with its storage on XFS with project quotas.
+Where that is missing, `run` refuses to start. On a Mac, use `podman machine stop`,
+`podman machine set --rootful` and `podman machine start`; Podman then keeps separate
+images and volumes, so workspaces you already have stay behind. On Linux, mount an XFS
+disk with `prjquota` and run `agentos` as root. Changing the limit keeps the files.
 
 ## How it is contained
 
 Each agent container shares the network of a second, networkless "pipe" container, so
 loopback is all it can reach. The pipe forwards to the `agentos` process, which applies
 the access rules. That process knows which agent is calling from the pipe itself.
+
+If `agentos` is killed, a small watchdog beside it ends its containers and pods within
+seconds. Agents cannot reach the watchdog.
 
 Agents have no root, no capabilities, a read-only system and a strict system-call filter.
 The proxy checks the host name against your list, then checks that the address it
@@ -339,11 +377,12 @@ Limits to know about:
 - Containers share a Linux kernel. For code from strangers, add gVisor or a micro-VM.
 - HTTPS is not decrypted. An allowed host can receive anything the agent can read.
 - Programs that ignore `HTTP_PROXY` and `HTTPS_PROXY` cannot connect, even to allowed hosts.
-- `/workspace` has no size limit yet.
+- `/workspace` has no size limit unless you set `workspace_mb`, which many machines cannot do.
 - Messages, goals and logs are stored unencrypted in `~/.agentos/<sandbox>/state.db`.
-- Snapshots hold the same data, in `~/.agentos/<sandbox>/snapshots`, until you delete them.
+- Snapshots hold the same data and the agents' files, in `~/.agentos/<sandbox>/snapshots`.
 - An agent opened with `[serve]` answers anyone who has a caller's token.
-- If `agentos` itself is killed, agents keep running, cut off, until the next `run` or `stop`.
+- If the watchdog is killed too, or your machine loses power or its connection while pods
+  run on Kubernetes, agents keep running, cut off, until the next `run` or `stop`.
 
 ## Roadmap
 

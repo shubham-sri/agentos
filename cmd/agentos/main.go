@@ -52,9 +52,13 @@ const usage = `AgentOS runs AI agents in locked containers.
   agentos access      show what each agent may do
   agentos access set <agent> code_execution=<off|isolated|workspace|workspace+network>
                       change it until the sandbox stops
-  agentos snapshots   show the states saved by emergency stops
+  agentos snapshots   show the saved states: by themselves, at a stop and before a rollback
   agentos resume [snapshot|latest] [--goal "text"]
                       go on after a stop, or go back to an older snapshot
+  agentos rollback [snapshot|latest|time]
+                      stop everything and go back: files, saved state, messages and
+                      goals. A time is like 14:30, "2026-01-31 14:30", or 20m for that
+                      long ago
 
   agentos cards [--toml]
                       show the cards of the agents under [serve], for others to use
@@ -149,11 +153,12 @@ func command(ctx context.Context, args []string) error {
 		"peers": func(sb *config.Sandbox, st *store.Store) error {
 			return peers(ctx, sb, st, out, *file, rest, config.Peer{Name: name, KeyEnv: keyEnv, CAFile: caFile, CardSHA256: card})
 		},
+		"rollback":  func(sb *config.Sandbox, st *store.Store) error { return rollback(ctx, sb, st, rest) },
 		"cards":     func(sb *config.Sandbox, _ *store.Store) error { return cards(sb, asTOML) },
 		"snapshots": func(sb *config.Sandbox, _ *store.Store) error { return snapshots(sb, out) },
 		"status":    func(sb *config.Sandbox, st *store.Store) error { return status(ctx, sb, st, out) },
 	}[args[0]]
-	if len(rest) > 0 && !slices.Contains([]string{"send", "goal", "approve", "refuse", "access", "resume", "peers"}, args[0]) {
+	if len(rest) > 0 && !slices.Contains([]string{"send", "goal", "approve", "refuse", "access", "resume", "rollback", "peers"}, args[0]) {
 		return fmt.Errorf("unexpected argument %q", rest[0])
 	}
 	if args[0] == "simulate" {
