@@ -223,11 +223,13 @@ func restore(ctx context.Context, sb *config.Sandbox, st *store.Store, id string
 	if err != nil {
 		return err
 	}
+	var restored []string // the agents whose files go back, and with them their mark
 	for _, a := range sb.Agents {
 		file, vol := filepath.Join(all, id, a.Name+".tar"), workspace(sb.Name, a.Name)
 		if _, err := os.Stat(file); err != nil {
 			continue // it had no workspace yet
 		}
+		restored = append(restored, a.Name)
 		if k := kubeOf(sb); k != nil {
 			if err := k.restore(ctx, a.Name, file); err != nil {
 				return err
@@ -246,5 +248,5 @@ func restore(ctx context.Context, sb *config.Sandbox, st *store.Store, id string
 			return err
 		}
 	}
-	return st.Restore(filepath.Join(all, id, "state.db"))
+	return st.Restore(filepath.Join(all, id, "state.db"), restored...)
 }

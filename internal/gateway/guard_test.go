@@ -45,7 +45,7 @@ func guardedAPI(t *testing.T, misaligned string) *guardedRig {
 		Actions: config.Actions{Misaligned: misaligned, RiskyCode: "ask", Attack: "stop"}}
 	panel := guard.New(t.Context(), []config.Guard{g}, map[string]guard.Judge{"g": fixed{}}, []string{"a"}, false, guard.Hooks{
 		Goal: func(string) string { return "goal" }, Stop: func(store.Stop) { r.stops++ }, Log: func(string, string, bool) {}, Alert: func(string, string) {}})
-	h := API("sb", config.Agent{Name: "a", Access: config.Access{CanMessage: []string{"b"}}}, r.st, nil, func(string, string) {}, func(string) {},
+	h := API("sb", config.Agent{Name: "a", Access: config.Access{CanMessage: []string{"b"}}}, r.st, nil, func(string, string) {}, func(string, bool) {},
 		Extras{Guard: panel, Held: func(_, text string) { r.held = append(r.held, text) },
 			Code: &Code{Ctx: t.Context(), Policy: func() config.CodeExecution { return r.policy },
 				Run: func(_ context.Context, c CodeRequest, _ config.CodeExecution) (CodeResult, error) {

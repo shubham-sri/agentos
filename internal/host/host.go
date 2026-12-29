@@ -237,13 +237,16 @@ func (s *server) status(w http.ResponseWriter, _ *http.Request) {
 	for _, a := range s.sb.Agents {
 		g, e := s.st.Goal(a.Name)
 		err = errors.Join(err, e)
+		mark, e := s.st.Marked(a.Name)
+		err = errors.Join(err, e)
 		goal = g.Sandbox
 		models := []string{}
 		for _, m := range a.Models {
 			models = append(models, m.Provider+"/"+m.Name)
 		}
 		agents = append(agents, map[string]any{"name": a.Name, "goal": g.Agent, "network": a.Access.Network,
-			"can_message": a.Access.CanMessage, "models": models, "max_spend_usd": a.MaxSpendUSD, "framework": a.Framework, "code_execution": s.codeLevel(a)})
+			"can_message": a.Access.CanMessage, "models": models, "max_spend_usd": a.MaxSpendUSD, "framework": a.Framework, "code_execution": s.codeLevel(a),
+			"outside_content": mark, "after_outside_content": a.AfterOutside})
 	}
 	guards := []any{}
 	for _, g := range s.sb.Guards {
@@ -282,8 +285,11 @@ func (s *server) decide(w http.ResponseWriter, r *http.Request) {
 // DecisionText is how the log records what the human decided.
 func DecisionText(a store.Approval, approve bool) string {
 	what := "a message to " + a.To
-	if a.Kind == "code" {
+	switch a.Kind {
+	case "code":
 		what = a.To + " code"
+	case "host":
+		what = "connections to " + a.To
 	}
 	if approve {
 		return "you approved " + what

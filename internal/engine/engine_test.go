@@ -117,6 +117,7 @@ func TestAllowlistReachesOnlyListedHosts(t *testing.T) {
 code='DATA/online'
 command=['python','main.py']
 access={network='allowlist',allow_hosts=['example.com','localhost']}
+after_outside_content='allow'
 `)
 	out, err := run(t, sb, time.Minute)
 	if err != nil {

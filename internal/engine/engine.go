@@ -552,7 +552,7 @@ func (r *runner) clearCode() error {
 
 // round runs every agent once. It returns the reason if everything was stopped.
 func (r *runner) round(ctx context.Context) (*store.Stop, error) {
-	if err := errors.Join(r.store.Recover(), r.store.ExpireCode()); err != nil {
+	if err := errors.Join(r.store.Recover(), r.store.ExpireCode(), r.store.ForgetRefusals()); err != nil {
 		return nil, err
 	}
 	started := time.Now()
@@ -865,16 +865,26 @@ func killUntil(name string, gone <-chan struct{}) {
 func (r *runner) run(ctx context.Context, a config.Agent) error {
 	name := r.newName(a.Name)
 	log := func(kind, text string) { r.event(a.Name, kind, text) }
+	rules := r.rules(a)
+	if why := r.sb.SharesFolders(a); why != "" { // before it starts
+		if err := rules.Mark(why); err != nil {
+			return err
+		}
+	}
 	models := gateway.NewModels(a, r.sb.Providers, r.keys, r.store, r.hub, log)
-	models.Guard = r.guard
+	models.Guard, models.Rules = r.guard, rules
 	handler := gateway.API(r.sb.Name, a, r.store, models, log,
-		func(text string) {
-			r.out.Line(a.Name+" to you", text)
-			r.save(a.Name, "message", "to you: "+text)
+		func(text string, outside bool) {
+			who, about := " to you", "to you: "
+			if outside {
+				who, about = " to you, outside content", "to you (outside content): "
+			}
+			r.out.Line(a.Name+who, text)
+			r.save(a.Name, "message", about+text)
 		},
-		gateway.Extras{Guard: r.guard, Code: r.codeFor(ctx, a), Peers: r.peers(a), Held: r.alerts.send})
+		gateway.Extras{Guard: r.guard, Code: r.codeFor(ctx, a, rules.ForCode()), Rules: rules, Peers: r.peers(a), Held: r.alerts.send})
 	proxy := gateway.Proxy(a.Access, handler, func(f string, v ...any) { r.event(a.Name, "network", fmt.Sprintf(f, v...)) },
-		func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: a.Name, Content: addr}) })
+		func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: a.Name, Content: addr}) }, rules)
 	start := r.runContainer
 	if r.kube != nil {
 		start = r.runPod

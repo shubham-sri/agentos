@@ -29,6 +29,8 @@ time { color: var(--soft); font: 12px/1.9 var(--mono); }
 .body { white-space: pre-wrap; overflow-wrap: anywhere; }
 .box .body { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 9px 13px; margin-top: 3px; }
 .you .body { background: var(--mark); border-color: var(--mark); color: #101418; }
+.mark { margin-left: 8px; padding: 1px 6px; border: 1px solid var(--soft); border-radius: 4px; font-size: 12px; }
+.outside .body { border-style: dashed; }
 .quiet { font-size: 13px; color: var(--soft); }
 .quiet .body { font-family: var(--mono); font-size: 12.5px; }
 .refused .body, .refused .head b { color: var(--bad); }
