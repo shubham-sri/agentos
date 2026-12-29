@@ -56,6 +56,15 @@ var (
 			func(a map[string]any) (string, string, any) {
 				return "POST", "/v1/messages", map[string]any{"to": "user", "text": a["text"]}
 			}},
+		{"run_code", "Run code in a throwaway container without internet, if the human allows it. Returns its output. If the status is waiting or running, ask again with get_code_result.",
+			schema([]string{"language", "code"}, map[string]any{"language": map[string]any{"type": "string", "enum": []string{"python", "bash", "javascript"}}, "code": text("The code"),
+				"files": map[string]any{"type": "object", "additionalProperties": map[string]any{"type": "string"}, "description": "Text files the code can read, by name"}}),
+			func(a map[string]any) (string, string, any) { return "POST", "/v1/code?wait=50", a }},
+		{"get_code_result", "Wait for code started with run_code.", schema([]string{"id"}, map[string]any{"id": map[string]any{"type": "integer", "description": "The id that run_code returned"}}),
+			func(a map[string]any) (string, string, any) {
+				id, _ := a["id"].(float64)
+				return "GET", fmt.Sprintf("/v1/code/%d?wait=50", int64(id)), nil
+			}},
 		{"save_state", "Keep text across restarts.", schema([]string{"key", "value"}, map[string]any{"key": text("Name"), "value": text("Text to keep")}),
 			func(a map[string]any) (string, string, any) {
 				return "PUT", "/v1/state/" + url.PathEscape(str(a, "key")), str(a, "value")
@@ -113,7 +122,7 @@ func mcp(api http.Handler) http.HandlerFunc {
 				v = mcpVersions[0]
 			}
 			result = map[string]any{"protocolVersion": v, "capabilities": map[string]any{"tools": map[string]any{}},
-				"serverInfo": map[string]any{"name": "agentos", "version": "0.3"}}
+				"serverInfo": map[string]any{"name": "agentos", "version": "0.4"}}
 		case "ping":
 			result = map[string]any{}
 		case "tools/list":

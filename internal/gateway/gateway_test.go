@@ -116,7 +116,7 @@ func TestAllowedNameCannotReachLocalAddress(t *testing.T) {
 	up := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { t.Error("reached the host") }))
 	defer up.Close()
 	_, port, _ := net.SplitHostPort(up.Listener.Addr().String())
-	s := httptest.NewServer(Proxy(config.Access{Network: "open"}, http.NotFoundHandler(), t.Logf))
+	s := httptest.NewServer(Proxy(config.Access{Network: "open"}, http.NotFoundHandler(), t.Logf, func(string) {}))
 	defer s.Close()
 	pu, _ := url.Parse(s.URL)
 	c := &http.Client{Transport: &http.Transport{Proxy: func(*http.Request) (*url.URL, error) { return pu, nil }}}

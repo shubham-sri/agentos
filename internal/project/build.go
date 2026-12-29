@@ -182,6 +182,24 @@ func EnsureImage(ctx context.Context, sandbox string, a config.Agent, force bool
 	return tag, podman.Stream(ctx, out, "build", "-t", tag, "-f", file, dir)
 }
 
+// LanguageImage runs code that an agent wrote.
+func LanguageImage(language string) string {
+	if language == "javascript" {
+		return nodeImage
+	}
+	return pythonImage // it has bash too
+}
+
+// EnsureLanguage pulls the image for a language, unless it is already there.
+func EnsureLanguage(ctx context.Context, language string, out io.Writer) error {
+	image := LanguageImage(language)
+	if ok, err := podman.ImageExists(ctx, image); err != nil || ok {
+		return err
+	}
+	fmt.Fprintf(out, "[kernel] pulling %s to run code\n", image)
+	return podman.Stream(ctx, out, "pull", image)
+}
+
 // CopyCode gives a run its own copy of the code. Edits then cannot change a running
 // agent, and a new path avoids stale file caches between macOS and Podman's VM.
 func CopyCode(src, dst string) error {
@@ -192,6 +210,9 @@ func CopyCode(src, dst string) error {
 		rel, err := filepath.Rel(src, p)
 		if err != nil {
 			return err
+		}
+		if rel == config.FileName {
+			return nil // an agent has no need to see how it is guarded
 		}
 		to := filepath.Join(dst, rel)
 		switch {

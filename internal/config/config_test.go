@@ -64,7 +64,19 @@ func TestRejects(t *testing.T) {
 		"typo in access":     {head + "access={netwrok='none'}\n", "unknown setting"},
 		"typo access table":  {head + "[agents.a.access]\nallow_host=['x']\n", "unknown setting"},
 		"unknown table":      {head + "[other]\n", "unknown setting"},
-		"unenforced guard":   {head + "[guard]\ntype='llm'\n", "not built yet"},
+		"guard no model":     {head + "[guard]\ntype='llm'\n", "guard.model"},
+		"guard empty rules":  {head + "[guard]\ntype='rules'\n", "at least one rule"},
+		"guard bad pattern":  {head + "[guard]\ntype='rules'\n[guard.rules]\nblock_text=['(']\n", "block_text"},
+		"guard attack weak":  {head + "[guard]\ntype='llm'\nmodel='claude-haiku-5-5'\n[guard.actions]\nattack='warn'\n", "only agentos dev"},
+		"guard ignored key":  {head + "[guard]\ntype='rules'\nmodel='x'\n[guard.rules]\nmax_messages_min=1\n", "only applies"},
+		"guard and guards":   {head + "[guard]\ntype='rules'\n[guard.rules]\nmax_messages_min=1\n[[guards]]\nname='x'\ntype='rules'\n", "not both"},
+		"two goal keepers":   {head + "[[guards]]\nname='x'\ntype='llm'\nmodel='m'\n[[guards]]\nname='y'\ntype='llm'\nmodel='m'\n", "goal_keeper"},
+		"guard in agent":     {head + "[guard]\ntype='process'\ncode='.'\ncommand=['x']\n", "could then read the guard"},
+		"strikes no guard":   {head + "[agents.a.guard]\ndrift_strikes=1\n", "needs a [guard]"},
+		"risky unjudged":     {head + "[agents.a.code_execution]\nlevel='isolated'\napproval='risky'\n", "needs an llm or process guard"},
+		"code hosts unused":  {head + "[agents.a.code_execution]\nlevel='isolated'\nallow_hosts=['x.com']\n", "only there"},
+		"code language":      {head + "[agents.a.code_execution]\nlanguages=['cobol']\n", "languages"},
+		"webhook http":       {head + "[notify]\nwebhook='http://x.example/'\n", "https"},
 		"model no provider":  {head + "models=['x']\n", "provider/model"},
 		"provider unknown":   {head + "models=['zz/x']\n", "provider/model"},
 		"two defaults":       {head + "models=['openai/x','p/y']\n[providers.p]\nformat='openai'\nbase_url='https://p.example/v1'\n", "default_provider: required"},
@@ -145,5 +157,25 @@ func TestAllows(t *testing.T) {
 		if got := a.Allows(c.host, c.port); got != c.want {
 			t.Errorf("%s:%d = %v, want %v", c.host, c.port, got, c.want)
 		}
+	}
+}
+
+func TestGuardDefaults(t *testing.T) {
+	sb, err := load(t, head+"access='standard'\n[agents.a.guard]\ndrift_strikes=1\n[guard]\ntype='llm'\nmodel='claude-haiku-5-5'\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, a := sb.Guards[0], sb.Agents[0]
+	if g.Provider != "anthropic" || !g.GoalKeeper || g.Actions.Attack != "stop" || g.Actions.DriftStrikes != 2 || g.Actions.StrikesFor("a") != 1 {
+		t.Errorf("%+v", g)
+	}
+	if a.CodeExecution.Level != "isolated" || a.CodeExecution.Approval != "risky" {
+		t.Errorf("%+v", a.CodeExecution)
+	}
+	if sb, err = load(t, head+"access='standard'\n"); err != nil || sb.Agents[0].CodeExecution.Approval != "always" {
+		t.Errorf("with nothing to judge code, a human must: %+v %v", sb, err)
+	}
+	if sb, err = load(t, head); err != nil || sb.Agents[0].CodeExecution.Level != "off" {
+		t.Errorf("code must be off by default: %+v %v", sb, err)
 	}
 }

@@ -71,19 +71,23 @@ type proxy struct {
 	access    config.Access
 	api       http.Handler
 	logf      Logf
+	denied    func(addr string)
 	dial      func(ctx context.Context, network, addr string) (net.Conn, error)
 	transport *http.Transport
 }
 
 // Proxy is the agent's only way out. Policy is checked by name, then by address.
 // It also answers for the API, because some clients send even local calls to a proxy.
-func Proxy(access config.Access, api http.Handler, logf Logf) http.Handler {
+// denied is told each place that was refused.
+func Proxy(access config.Access, api http.Handler, logf Logf, denied func(addr string)) http.Handler {
 	d := &net.Dialer{Timeout: 10 * time.Second, Control: publicOnly}
-	return newProxy(access, api, logf, d.DialContext)
+	p := newProxy(access, api, logf, d.DialContext)
+	p.denied = denied
+	return p
 }
 
 func newProxy(access config.Access, api http.Handler, logf Logf, dial func(context.Context, string, string) (net.Conn, error)) *proxy {
-	return &proxy{access, api, logf, dial, &http.Transport{
+	return &proxy{access, api, logf, func(string) {}, dial, &http.Transport{
 		Proxy: nil, DialContext: dial, DisableCompression: true,
 		MaxIdleConns: 16, IdleConnTimeout: 30 * time.Second, ResponseHeaderTimeout: 5 * time.Minute,
 	}}
@@ -128,6 +132,7 @@ func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (p *proxy) deny(w http.ResponseWriter, addr, why string) {
 	p.logf("blocked connection to %s: %s", addr, why)
+	p.denied(addr)
 	http.Error(w, "blocked by sandbox policy", http.StatusForbidden)
 }
 

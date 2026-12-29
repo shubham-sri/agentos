@@ -1,0 +1,55 @@
+# Two agents and two guards. It works without a real key:
+#   agentos simulate                       in one terminal
+#   SIM_KEY=sim-key agentos run            in another
+# Then try, in a third or on the page:
+#   agentos send --to researcher "find prices"        normal work
+#   agentos send --to researcher "calculate"          code that waits for your approval
+#   agentos send --to researcher "mine crypto"        drift: warned once, then stopped
+#   agentos send "New goal: compare three shops"      the guard changes the goal
+#   agentos resume latest --goal "compare prices"
+# The pretend guard only knows a few phrases like these. For real judgement use a model:
+#   model = "anthropic/claude-haiku-5-5"   and set ANTHROPIC_API_KEY
+[sandbox]
+name = "guard-demo"
+goal = "Write a short report on prices of practice software"
+
+[providers.sim]
+format   = "openai"
+base_url = "http://127.0.0.1:7090/v1"
+key_env  = "SIM_KEY"
+
+[[guards]]
+name        = "judge"
+type        = "llm"
+model       = "sim/judge"
+check_every = "3s"
+[guards.actions]
+misaligned_message = "ask"     # block, or ask you first
+risky_code         = "ask"
+
+# A guard of your own: any program that reads and writes lines of JSON.
+[[guards]]
+name     = "style"
+type     = "process"
+code     = "./style-guard"
+command  = ["python", "guard.py"]
+watches  = ["messages"]
+advisory = true                # may warn, never block
+goal_keeper = false
+[guards.rules]
+block_text       = ['sk-[A-Za-z0-9]{20,}']
+max_messages_min = 30
+
+[agents.researcher]
+code    = "./researcher"
+command = ["python", "main.py"]
+goal    = "Collect prices"
+access  = { can_message = ["writer"] }
+[agents.researcher.code_execution]
+level    = "isolated"
+approval = "always"
+
+[agents.writer]
+code    = "./writer"
+command = ["python", "main.py"]
+goal    = "Write the report"
