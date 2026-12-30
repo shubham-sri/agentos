@@ -25,6 +25,10 @@ e2e-microvm: build
 measure: build
 	AGENTOS_MEASURE=1 go test -count=1 -v -run TestMeasureIsolation ./internal/engine/
 
+# Breakout benchmark: every escape, refused by AgentOS and working in a weak container.
+bench: build
+	AGENTOS_E2E=1 go test -count=1 -v -run TestBreakoutBenchmark ./internal/engine/
+
 # Every example framework against a pretend provider. Downloads about 3 GB the first time.
 examples: build
 	AGENTOS_E2E=1 AGENTOS_EXAMPLES=1 go test -count=1 -v -run TestExamples ./internal/engine/
