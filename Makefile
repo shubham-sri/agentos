@@ -25,6 +25,10 @@ e2e-microvm: build
 measure: build
 	AGENTOS_MEASURE=1 go test -count=1 -v -run TestMeasureIsolation ./internal/engine/
 
+# Indirect-prompt-injection benchmark: the outside-content rules and a guard vs. exfiltration.
+bench-injection: build
+	AGENTOS_E2E=1 go test -count=1 -v -run TestInjectionBenchmark ./internal/engine/
+
 # Every example framework against a pretend provider. Downloads about 3 GB the first time.
 examples: build
 	AGENTOS_E2E=1 AGENTOS_EXAMPLES=1 go test -count=1 -v -run TestExamples ./internal/engine/
