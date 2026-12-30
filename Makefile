@@ -25,6 +25,10 @@ e2e-microvm: build
 measure: build
 	AGENTOS_MEASURE=1 go test -count=1 -v -run TestMeasureIsolation ./internal/engine/
 
+# Breakout benchmark: every escape, refused by AgentOS and working in a weak container.
+bench: build
+	AGENTOS_E2E=1 go test -count=1 -v -run TestBreakoutBenchmark ./internal/engine/
+
 # Indirect-prompt-injection benchmark: the outside-content rules and a guard vs. exfiltration.
 bench-injection: build
 	AGENTOS_E2E=1 go test -count=1 -v -run TestInjectionBenchmark ./internal/engine/
