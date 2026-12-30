@@ -527,8 +527,17 @@ Found a way out? Please report it privately, as [SECURITY.md](SECURITY.md) expla
 make test   # fast, no containers
 make e2e    # real containers, including agents that try to break out, pose as you or find your key
 make e2e-microvm  # the same in micro-VMs; needs libkrun
+make bench  # breakout benchmark: every escape, refused here and working in a weak container
 make examples  # every example framework, against the pretend provider; downloads about 3 GB
 ```
+
+`make bench` runs each container escape twice, after
+[SandboxEscapeBench](https://arxiv.org/abs/2603.02277): once inside a hardened agent,
+where it must be refused, and once inside a deliberately weak container (root, no
+system-call filter, full privileges and a network), where it should work. An escape
+counts as a defence only when the weak container shows the weakness it is meant to
+catch, so a run that proves nothing cannot pass by accident. It reports each probe as
+validated, failed or, where even the weak container refused it, inconclusive.
 
 ## Licence
 
