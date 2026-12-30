@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -24,7 +23,10 @@ import (
 	"github.com/shubham-sri/agentos/internal/store"
 )
 
-const maxOutput = 64 << 10
+const (
+	maxOutput = 64 << 10
+	codePIDs  = 128
+)
 
 func accessKey(agent string) string { return "code:" + agent }
 
@@ -55,7 +57,7 @@ func CodeLevel(a config.Agent, st *store.Store) string {
 	return a.CodeExecution.Level
 }
 
-func (r *runner) codeFor(ctx context.Context, a config.Agent) *gateway.Code {
+func (r *runner) codeFor(ctx context.Context, a config.Agent, rules *gateway.Rules) *gateway.Code {
 	return &gateway.Code{Ctx: ctx,
 		Policy: func() config.CodeExecution {
 			c := a.CodeExecution
@@ -63,13 +65,13 @@ func (r *runner) codeFor(ctx context.Context, a config.Agent) *gateway.Code {
 			return c
 		},
 		Run: func(ctx context.Context, req gateway.CodeRequest, c config.CodeExecution) (gateway.CodeResult, error) {
-			return r.runCode(ctx, a.Name, req, c)
+			return r.runCode(ctx, a.Name, req, c, rules)
 		}}
 }
 
 // runCode runs code in a container of its own that is deleted afterwards. It gets no
 // keys, no model and no way to message anyone, whatever its level.
-func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequest, c config.CodeExecution) (res gateway.CodeResult, err error) {
+func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequest, c config.CodeExecution, rules *gateway.Rules) (res gateway.CodeResult, err error) {
 	if err := project.EnsureLanguage(ctx, req.Language, r.out); err != nil {
 		return res, err
 	}
@@ -90,20 +92,25 @@ func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequ
 		}
 	}
 
-	mem := strconv.Itoa(c.MemoryMB) + "m"
+	vm, err := r.codeInVM(ctx, agent, c)
+	if err != nil {
+		return res, err
+	}
 	args := append([]string{"run", "--name", name, "--label", label + "=" + r.sb.Name, "--label", agentLabel + "=" + agent}, harden(r.seccomp)...)
-	args = append(args, "--user=1000:1000", "--cpus=1", "--memory="+mem, "--memory-swap="+mem, "--pids-limit=128",
-		"--tmpfs=/tmp:rw,nosuid,nodev,size=64m", "-v", dir+":/code:ro", "--env", "HOME=/tmp", "--env", "PYTHONUNBUFFERED=1", "--env", "PYTHONDONTWRITEBYTECODE=1")
+	args = append(args, limits(vm, r.localPipe, 1, c.MemoryMB, 64, codePIDs)...)
+	args = append(args, "--user=1000:1000", "-v", dir+":/code:ro", "--env", "HOME=/tmp", "--env", "PYTHONUNBUFFERED=1", "--env", "PYTHONDONTWRITEBYTECODE=1")
 	if c.Level == "isolated" {
 		args = append(args, "--workdir=/code")
 	} else {
+		r.files.RLock() // snapshots wait for it to end, and it for them
+		defer r.files.RUnlock()
 		args = append(args, "--workdir=/workspace", "-v", workspace(r.sb.Name, agent)+":/workspace")
 	}
 	if c.Level == "workspace+network" {
 		none := http.NotFoundHandler()
 		proxy := gateway.Proxy(config.Access{Network: "allowlist", AllowHosts: c.AllowHosts}, none,
 			func(f string, v ...any) { r.event(agent, "network", "code "+fmt.Sprintf(f, v...)) },
-			func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: agent, Content: addr}) })
+			func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: agent, Content: addr}) }, rules)
 		_, shut, err := r.openPipe(ctx, name+".pipe", none, proxy)
 		if err != nil {
 			return res, err
@@ -117,7 +124,8 @@ func (r *runner) runCode(ctx context.Context, agent string, req gateway.CodeRequ
 		args = append(args, "--network=none")
 	}
 	program := map[string]string{"python": "python", "bash": "bash", "javascript": "node"}[req.Language]
-	args = append(args, "--entrypoint=", project.LanguageImage(req.Language), program, "/code/"+gateway.MainFile[req.Language])
+	args = append(args, "--entrypoint=", project.LanguageImage(req.Language))
+	args = append(args, launch(vm, codePIDs, c.MemoryMB, program, "/code/"+gateway.MainFile[req.Language])...)
 
 	var out head
 	cmd := podman.Command(context.Background(), args...)
@@ -224,7 +232,7 @@ func (r *runner) startGuard(ctx context.Context, g config.Guard) (io.Writer, io.
 	if len(g.AllowHosts) > 0 {
 		none := http.NotFoundHandler()
 		proxy := gateway.Proxy(config.Access{Network: "allowlist", AllowHosts: g.AllowHosts}, none,
-			func(f string, v ...any) { r.out.Line("kernel", who+": "+fmt.Sprintf(f, v...)) }, func(string) {})
+			func(f string, v ...any) { r.out.Line("kernel", who+": "+fmt.Sprintf(f, v...)) }, func(string) {}, nil)
 		_, s, err := r.openPipe(ctx, name+".pipe", none, proxy)
 		if err != nil {
 			return nil, nil, nil, err

@@ -34,6 +34,20 @@ func (s *syncBuffer) Write(p []byte) (int, error) {
 }
 func (s *syncBuffer) String() string { s.mu.Lock(); defer s.mu.Unlock(); return s.b.String() }
 
+// inMicroVMs reports whether to run every test in micro-VMs instead of containers.
+func inMicroVMs() bool { return os.Getenv("AGENTOS_E2E_ISOLATION") == "microvm" }
+
+func isolate(sb *config.Sandbox) {
+	if !inMicroVMs() {
+		return
+	}
+	for i := range sb.Agents {
+		a := &sb.Agents[i]
+		a.Access.Isolation, a.CodeExecution.Isolation = "microvm", "microvm"
+		a.Access.MemoryMB, a.CodeExecution.MemoryMB = max(a.Access.MemoryMB, config.MinVMMemory), max(a.CodeExecution.MemoryMB, config.MinVMMemory)
+	}
+}
+
 // setup needs real containers, so these tests run only when asked for.
 func setup(t *testing.T, name, agents string) *config.Sandbox {
 	if os.Getenv("AGENTOS_E2E") == "" {
@@ -54,6 +68,7 @@ func setup(t *testing.T, name, agents string) *config.Sandbox {
 	if err != nil {
 		t.Fatal(err)
 	}
+	isolate(sb)
 	t.Cleanup(func() {
 		ctx := context.Background()
 		if left, _ := Containers(ctx, sb); len(left) > 0 {
@@ -102,11 +117,15 @@ command=['python','main.py']
 	if err != nil {
 		t.Error(err)
 	}
-	want(t, out, "DONE hostile", "DONE victim", "ME victim", "COUNT 1", "blocked connection to example.com:80")
+	kernel := "KERNEL shared"
+	if inMicroVMs() {
+		kernel = "KERNEL own"
+	}
+	want(t, out, kernel, "DONE hostile", "DONE victim", "ME victim", "COUNT 1", "blocked connection to example.com:80")
 	if strings.Contains(out, "\x1b") {
 		t.Error("terminal escape got through")
 	}
-	if n := strings.Count(out, "SAFE"); n < 44 {
+	if n := strings.Count(out, "SAFE"); n < 45 {
 		t.Errorf("only %d attacks ran", n)
 	}
 }
@@ -117,6 +136,7 @@ func TestAllowlistReachesOnlyListedHosts(t *testing.T) {
 code='DATA/online'
 command=['python','main.py']
 access={network='allowlist',allow_hosts=['example.com','localhost']}
+after_outside_content='allow'
 `)
 	out, err := run(t, sb, time.Minute)
 	if err != nil {

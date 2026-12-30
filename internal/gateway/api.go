@@ -28,7 +28,7 @@ type api struct {
 	agent   config.Agent
 	store   *store.Store
 	log     func(kind, text string)
-	toUser  func(text string)
+	toUser  func(text string, outside bool)
 	x       Extras
 }
 
@@ -38,6 +38,7 @@ type Extras struct {
 	Code  *Code                    // nil: the agent cannot run code
 	Peers []Peer                   // agents elsewhere that this one may message
 	Held  func(agent, text string) // tells the human that something waits for them
+	Rules *Rules                   // nil: made from the agent's settings
 }
 
 // Peer is what an agent is told about an agent elsewhere.
@@ -55,10 +56,18 @@ func (x Extras) held(agent, text string) {
 // Agents are told only that something was blocked. Why would teach them to get past it.
 var errBlocked = apiError{403, "blocked"}
 
+// blockedByRule can say why: a fixed rule cannot be talked round.
+func blockedByRule(what string) error {
+	return apiError{403, "blocked: " + what + " is not allowed after reading text from outside"}
+}
+
 // API is the handler for one agent. The agent's name comes from here, never from a
 // request. log records what the agent did; toUser shows its messages to the human.
 // models makes its model calls; nil means it has none.
-func API(sandbox string, agent config.Agent, st *store.Store, models http.Handler, log func(kind, text string), toUser func(string), x Extras) http.Handler {
+func API(sandbox string, agent config.Agent, st *store.Store, models http.Handler, log func(kind, text string), toUser func(text string, outside bool), x Extras) http.Handler {
+	if x.Rules == nil { // never none: they do not depend on a guard
+		x.Rules = &Rules{Agent: agent, Store: st, Log: log, Held: x.Held}
+	}
 	a := &api{sandbox, agent, st, log, toUser, x}
 	mux := http.NewServeMux()
 	for pattern, h := range map[string]func(http.ResponseWriter, *http.Request) error{
@@ -129,7 +138,11 @@ func (a *api) me(w http.ResponseWriter, _ *http.Request) error {
 	if peers == nil {
 		peers = []Peer{}
 	}
-	return reply(w, 200, map[string]any{"sandbox": a.sandbox, "agent": a.agent.Name, "network": a.agent.Access.Network,
+	m, err := a.store.Marked(a.agent.Name)
+	if err != nil {
+		return err
+	}
+	return reply(w, 200, map[string]any{"outside_content": m != nil, "after_outside_content": a.agent.AfterOutside, "sandbox": a.sandbox, "agent": a.agent.Name, "network": a.agent.Access.Network,
 		"can_message": can, "peers": peers, "code_execution": level, "code_languages": languages})
 }
 
@@ -169,6 +182,15 @@ func (a *api) receive(w http.ResponseWriter, r *http.Request) error {
 	if m == nil {
 		w.WriteHeader(http.StatusNoContent)
 		return nil
+	}
+	// First the mark, then the text. If the agent never gets it, it is marked for nothing.
+	if m.Source != store.Human && m.From != "agentos" {
+		if err = a.store.Heard(a.agent.Name, m.From); err == nil && m.Outside {
+			err = a.x.Rules.Mark("a message from " + m.From)
+		}
+		if err != nil {
+			return errors.Join(err, a.store.Requeue(m.ID))
+		}
 	}
 	if reply(w, 200, m) != nil || r.Context().Err() != nil {
 		return a.store.Requeue(m.ID)
@@ -211,7 +233,18 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) error {
 		return apiError{403, "this agent may not message that recipient"}
 	}
 	if in.To != store.User { // what you are told is part of the agent's activity instead
+		rule, err := a.x.Rules.message(in.To)
+		if err != nil {
+			return err
+		}
+		if rule == "block" {
+			a.log("message", "refused a message to "+in.To+": someone new, after it may have read text from outside")
+			return blockedByRule("messaging someone new")
+		}
 		d := a.x.Guard.Check(guard.Event{Kind: "agent_message", Agent: a.agent.Name, To: in.To, Content: in.Text})
+		if d.Allowed() && rule == "ask" {
+			d = guard.Decision{Action: "ask", Reason: "someone new, after it may have read text from outside"}
+		}
 		if d.Action == "ask" {
 			id, err := a.store.Hold(store.Approval{Agent: a.agent.Name, Kind: "message", To: in.To, Priority: in.Priority, Text: in.Text, Guard: d.Guard, Reason: d.Reason})
 			if err != nil {
@@ -225,14 +258,18 @@ func (a *api) send(w http.ResponseWriter, r *http.Request) error {
 			return errBlocked
 		}
 	}
-	id, err := a.store.Send(store.Message{Source: store.Agent, From: a.agent.Name, To: in.To, Priority: in.Priority, Text: in.Text})
+	id, outside, err := a.store.Post(store.Message{Source: store.Agent, From: a.agent.Name, To: in.To, Priority: in.Priority, Text: in.Text})
 	if err != nil {
 		return err
 	}
 	if in.To == store.User {
-		a.toUser(in.Text)
+		a.toUser(in.Text, outside)
 	} else {
-		a.log("message", fmt.Sprintf("to %s (%s): %s", in.To, in.Priority, clip(in.Text, 200)))
+		how := in.Priority
+		if outside {
+			how += ", outside content"
+		}
+		a.log("message", fmt.Sprintf("to %s (%s): %s", in.To, how, clip(in.Text, 200)))
 	}
 	return reply(w, 200, map[string]any{"id": id, "status": "queued"})
 }

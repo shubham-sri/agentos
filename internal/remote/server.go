@@ -250,7 +250,7 @@ func (b *Border) receive(caller, agent string, m *a2a.Message, said string) (*st
 	d := b.Guard.Check(guard.Event{Kind: "agent_message", Agent: caller, To: agent, Content: said})
 	switch {
 	case d.Action == "ask":
-		id, err := b.Store.Hold(store.Approval{Agent: caller, Kind: "message", To: agent, Priority: "normal", Text: said, Guard: d.Guard, Reason: d.Reason})
+		id, err := b.Store.Hold(store.Approval{Agent: caller, Kind: "message", To: agent, Priority: "normal", Text: said, Outside: true, Guard: d.Guard, Reason: d.Reason})
 		if errors.Is(err, store.ErrTooManyHeld) {
 			return nil, a2a.NewError(a2a.ErrServerError, err.Error())
 		} else if err != nil {

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func load(t *testing.T, text string) (*Sandbox, error) {
@@ -127,6 +128,12 @@ func TestRejects(t *testing.T) {
 		"mount root":          {head + "access={mounts=['/:/host:ro']}\n", "own data"},
 		"mount state":         {head + "access={mounts=['../state:/s:ro']}\n", "own data"},
 		"mount via symlink":   {head + "access={mounts=['./sneaky:/s:ro']}\n", "own data"},
+		"mount over vm tool":  {head + "access={mounts=['./data:/opt/agentos-vm:ro']}\n", "reserved"},
+		"isolation typo":      {head + "access={isolation='vm'}\n", "use container, microvm"},
+		"small microvm":       {head + "access={isolation='microvm',memory_mb=128}\n", "at least 256"},
+		"small code microvm":  {head + "code_execution={level='isolated',isolation='microvm',memory_mb=128}\n", "at least 256"},
+		"kube with isolation": {head + "access={isolation='microvm'}\n" + kube, "runtime_class"},
+		"kube bad runtime":    {head + kube + "runtime_class='-x'\n", "runtime_class"},
 		"mount over agent":    {head + "access={mounts=['./data:/agent/x:rw']}\n", "reserved"},
 		"mount dotdot":        {head + "access={mounts=['./data:/x/../agent:rw']}\n", "clean"},
 		"mount device":        {head + "access={mounts=['/dev/null:/x:rw']}\n", "not a file or folder"},
@@ -216,5 +223,23 @@ func TestGuardDefaults(t *testing.T) {
 	}
 	if sb, err = load(t, head); err != nil || sb.Agents[0].CodeExecution.Level != "off" {
 		t.Errorf("code must be off by default: %+v %v", sb, err)
+	}
+}
+
+func TestSnapshotsAndWorkspaceLimit(t *testing.T) {
+	sb, err := load(t, head)
+	if err != nil || sb.Snapshots.Every != 5*time.Minute || sb.Snapshots.Keep != 5 || sb.Agents[0].Access.WorkspaceMB != 0 {
+		t.Errorf("%+v", err)
+	}
+	sb, err = load(t, head+"access={workspace_mb=50}\n[snapshots]\nevery='off'\n")
+	if err != nil || sb.Snapshots.Every != 0 || sb.Agents[0].Access.WorkspaceMB != 50 {
+		t.Errorf("%+v", err)
+	}
+	for _, bad := range []string{"access={workspace_mb=0}", "[snapshots]\nevery='1s'", "[snapshots]\nevery='often'", "[snapshots]\nkeep=0",
+		"[snapshots]\nevery='off'\nkeep=2", "[snapshots]\nevry='1m'",
+		"access={workspace_mb=5}\n[kubernetes]\ncontext='c'\nnamespace='n'\nregistry='r'"} {
+		if _, err := load(t, head+bad+"\n"); err == nil {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }

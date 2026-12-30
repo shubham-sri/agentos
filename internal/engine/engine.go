@@ -18,7 +18,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,17 +33,12 @@ import (
 	"github.com/shubham-sri/agentos/internal/podman"
 	"github.com/shubham-sri/agentos/internal/project"
 	"github.com/shubham-sri/agentos/internal/remote"
+	"github.com/shubham-sri/agentos/internal/seccomp"
 	"github.com/shubham-sri/agentos/internal/store"
 )
 
 //go:embed all:pipebin
 var pipeBinaries embed.FS
-
-// Podman's default system-call filter, minus calls an agent never needs and kernel
-// exploits often do: new namespaces, mounts, keyrings, io_uring, bpf.
-//
-//go:embed seccomp.json
-var seccompProfile []byte
 
 //go:embed sdk/agentos_sdk.py
 var pythonSDK []byte
@@ -233,14 +227,12 @@ func agentEnv(a config.Agent, models map[string]string) map[string]string {
 	return env
 }
 
-func agentArgs(sandbox string, a config.Agent, name, pipeName, image, seccomp, sdk string, models map[string]string) ([]string, error) {
+func agentArgs(sandbox string, a config.Agent, name, pipeName, image, pipeImage, seccomp, sdk string, models map[string]string) ([]string, error) {
 	x := a.Access
-	mem := strconv.Itoa(x.MemoryMB) + "m"
+	vm := x.Isolation == "microvm"
 	args := append([]string{"run", "--name", name, "--label", label + "=" + sandbox, "--label", agentLabel + "=" + a.Name}, harden(seccomp)...)
+	args = append(args, limits(vm, pipeImage, x.CPUs, x.MemoryMB, x.TmpMB, x.PIDs)...)
 	args = append(args, "--network=container:"+pipeName, "--user=1000:1000",
-		"--cpus="+strconv.FormatFloat(x.CPUs, 'f', -1, 64), "--memory="+mem, "--memory-swap="+mem,
-		"--pids-limit="+strconv.Itoa(x.PIDs),
-		"--tmpfs=/tmp:rw,nosuid,nodev,size="+strconv.Itoa(x.TmpMB)+"m",
 		"--workdir=/agent", "-v", a.Code+":/agent:ro", "-v", workspace(sandbox, a.Name)+":/workspace:U",
 		"-v", sdk+":/opt/agentos:ro")
 	for _, m := range x.Mounts {
@@ -263,7 +255,7 @@ func agentArgs(sandbox string, a config.Agent, name, pipeName, image, seccomp, s
 	for k, v := range env {
 		args = append(args, "--env", k+"="+v)
 	}
-	return append(append(args, "--entrypoint=", image), a.Command...), nil
+	return append(append(args, "--entrypoint=", image), launch(vm, x.PIDs, x.MemoryMB, a.Command...)...), nil
 }
 
 // Containers lists what is running or frozen for a sandbox.
@@ -352,8 +344,8 @@ func RunWith(ctx context.Context, sb *config.Sandbox, out *Output, opt Options) 
 		return err
 	}
 	defer release()
-	seccomp := filepath.Join(dir, "seccomp.json")
-	if err := os.WriteFile(seccomp, seccompProfile, 0o600); err != nil {
+	filter, err := seccomp.Write(dir)
+	if err != nil {
 		return err
 	}
 	// Holding the lock means anything still running was left by a crash.
@@ -365,6 +357,9 @@ func RunWith(ctx context.Context, sb *config.Sandbox, out *Output, opt Options) 
 		return err
 	}
 	defer st.Close()
+	if err := finishReplacing(ctx, dir, sb, st); err != nil {
+		return err
+	}
 	stopped, err := st.Stopped()
 	if err != nil {
 		return err
@@ -372,16 +367,24 @@ func RunWith(ctx context.Context, sb *config.Sandbox, out *Output, opt Options) 
 	if stopped != nil && !(opt.Wait && opt.Dev) {
 		return StoppedError{*stopped}
 	}
-	r := &runner{sb: sb, dir: dir, seccomp: seccomp, codeDir: filepath.Join(dir, "code"), store: st, out: out, opt: opt,
-		keys: map[string]string{}, hub: gateway.NewHub(), kube: kubeOf(sb)}
+	r := &runner{sb: sb, dir: dir, seccomp: filter, codeDir: filepath.Join(dir, "code"), store: st, out: out, opt: opt,
+		keys: map[string]string{}, hub: gateway.NewHub(), kube: kubeOf(sb), id: strings.ToLower(rand.Text()[:8])}
 	if err := r.prepare(ctx); err != nil {
 		return err
 	}
 	defer r.clearCode()
+	dismiss, err := watch(r.id, sb.Name, r.kube)
+	if err != nil {
+		return fmt.Errorf("starting the watchdog: %w", err)
+	}
 	defer func() {
 		clean, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		err = errors.Join(err, Kill(clean, sb))
+		left := Kill(clean, sb)
+		if left == nil {
+			dismiss()
+		}
+		err = errors.Join(err, left)
 	}()
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -445,11 +448,19 @@ type runner struct {
 	hub                   *gateway.Hub
 	tokens, peerKeys      map[string]string // by caller, and by peer
 	alerts                alerter
-	kube                  *kube  // nil: agents run in Podman
-	arch                  string // of the images, on Kubernetes
+	kube                  *kube        // nil: agents run in Podman
+	arch                  string       // of the images, on Kubernetes
+	id                    string       // of this run, in the name of each of its containers
+	files                 sync.RWMutex // read-locked by code that can write to a workspace
+	cantSave              string       // the last reason why no automatic snapshot was saved
 
 	guard *guard.Panel // of this round
 	shut  atomic.Bool  // nothing gets through to an agent or out of one any more
+
+	vmMu    sync.Mutex
+	vmTried bool // whether micro-VMs were tried; vmErr says why they do not work
+	vmErr   error
+	vmTold  sync.Map // agents whose run_code was explained
 
 	mu     sync.Mutex
 	stop   func(store.Stop) // set while a round is running
@@ -514,6 +525,18 @@ func (r *runner) prepare(ctx context.Context) (err error) {
 	if err := r.clearCode(); err != nil {
 		return err
 	}
+	for _, a := range sb.Agents { // before images are built, which can take long
+		if a.Access.Isolation == "microvm" {
+			if err := r.microVMs(ctx); err != nil {
+				return fmt.Errorf("agent %s: %w", a.Name, err)
+			}
+		}
+		if a.CodeExecution.Level != "off" || a.CodeExecution.Isolation == "microvm" {
+			if _, err := r.codeInVM(ctx, a.Name, a.CodeExecution); err != nil {
+				return fmt.Errorf("agent %s: code_execution: %w", a.Name, err)
+			}
+		}
+	}
 	for _, a := range sb.Agents {
 		if r.images[a.Name], err = project.EnsureImage(ctx, sb.Name, a, false, r.out); err != nil {
 			return fmt.Errorf("agent %s: %w", a.Name, err)
@@ -539,7 +562,7 @@ func (r *runner) prepare(ctx context.Context) (err error) {
 	if r.kube != nil {
 		return r.prepareKube(ctx)
 	}
-	return nil
+	return limitWorkspaces(ctx, r.dir, sb, r.store, r.out)
 }
 
 func (r *runner) clearCode() error {
@@ -552,18 +575,22 @@ func (r *runner) clearCode() error {
 
 // round runs every agent once. It returns the reason if everything was stopped.
 func (r *runner) round(ctx context.Context) (*store.Stop, error) {
-	if err := errors.Join(r.store.Recover(), r.store.ExpireCode()); err != nil {
+	if err := errors.Join(r.store.Recover(), r.store.ExpireCode(), r.store.ForgetRefusals()); err != nil {
 		return nil, err
 	}
 	started := time.Now()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	r.autoSave(ctx, false) // what changed since the last run, before anything moves
+	saving, stopSaving := context.WithCancel(ctx)
+	defer stopSaving()
 	saved := make(chan struct{})
 	r.mu.Lock()
 	r.halted = nil
 	r.stop = func(s store.Stop) { // called once, with r.mu held
 		r.halted = &s
 		r.shut.Store(true)
+		stopSaving()
 		go func() {
 			defer close(saved)
 			r.freezeAndSave(&s)
@@ -597,6 +624,7 @@ func (r *runner) round(ctx context.Context) (*store.Stop, error) {
 	})
 	var reading sync.WaitGroup
 	reading.Go(func() { r.readMessages(ctx) })
+	reading.Go(func() { r.saveRegularly(saving) })
 	border := &remote.Border{Sandbox: r.sb, Store: r.store, Guard: r.guard, Tokens: r.tokens, Keys: r.peerKeys, Held: r.alerts.send, Shut: r.shut.Load,
 		Log: func(agent, text string) {
 			if agent == "" {
@@ -795,7 +823,7 @@ func (r *runner) toCallers() (left int) {
 
 // newName is unique per run: after a crash, an old container may still be on its way out.
 func (r *runner) newName(who string) string {
-	return fmt.Sprintf("agentos.%s.%s.%s", r.sb.Name, who, strings.ToLower(rand.Text()[:8]))
+	return fmt.Sprintf("agentos.%s.%s.%s-%s", r.sb.Name, who, r.id, strings.ToLower(rand.Text()[:8]))
 }
 
 // openPipe starts a pipe container, whose network another container can then join.
@@ -865,16 +893,26 @@ func killUntil(name string, gone <-chan struct{}) {
 func (r *runner) run(ctx context.Context, a config.Agent) error {
 	name := r.newName(a.Name)
 	log := func(kind, text string) { r.event(a.Name, kind, text) }
+	rules := r.rules(a)
+	if why := r.sb.SharesFolders(a); why != "" { // before it starts
+		if err := rules.Mark(why); err != nil {
+			return err
+		}
+	}
 	models := gateway.NewModels(a, r.sb.Providers, r.keys, r.store, r.hub, log)
-	models.Guard = r.guard
+	models.Guard, models.Rules = r.guard, rules
 	handler := gateway.API(r.sb.Name, a, r.store, models, log,
-		func(text string) {
-			r.out.Line(a.Name+" to you", text)
-			r.save(a.Name, "message", "to you: "+text)
+		func(text string, outside bool) {
+			who, about := " to you", "to you: "
+			if outside {
+				who, about = " to you, outside content", "to you (outside content): "
+			}
+			r.out.Line(a.Name+who, text)
+			r.save(a.Name, "message", about+text)
 		},
-		gateway.Extras{Guard: r.guard, Code: r.codeFor(ctx, a), Peers: r.peers(a), Held: r.alerts.send})
+		gateway.Extras{Guard: r.guard, Code: r.codeFor(ctx, a, rules.ForCode()), Rules: rules, Peers: r.peers(a), Held: r.alerts.send})
 	proxy := gateway.Proxy(a.Access, handler, func(f string, v ...any) { r.event(a.Name, "network", fmt.Sprintf(f, v...)) },
-		func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: a.Name, Content: addr}) })
+		func(addr string) { r.guard.Check(guard.Event{Kind: "network", Agent: a.Name, Content: addr}) }, rules)
 	start := r.runContainer
 	if r.kube != nil {
 		start = r.runPod
@@ -910,7 +948,7 @@ func (r *runner) runContainer(ctx context.Context, a config.Agent, name string, 
 	}
 	defer shut() // by then the agent is gone
 
-	args, err := agentArgs(r.sb.Name, a, name, name+".pipe", r.images[a.Name], r.seccomp, r.sdk, r.envs[a.Name])
+	args, err := agentArgs(r.sb.Name, a, name, name+".pipe", r.images[a.Name], r.localPipe, r.seccomp, r.sdk, r.envs[a.Name])
 	if err != nil {
 		return 0, err
 	}
@@ -926,7 +964,11 @@ func (r *runner) runContainer(ctx context.Context, a config.Agent, name string, 
 		return 0, err
 	}
 	pw.Close()
-	r.event(a.Name, "kernel", "started (network: "+a.Access.Network+")")
+	where := ""
+	if a.Access.Isolation == "microvm" {
+		where = " in a micro-VM"
+	}
+	r.event(a.Name, "kernel", "started"+where+" (network: "+a.Access.Network+")")
 
 	exited, finished := make(chan struct{}), make(chan struct{})
 	go func() { // stop the agent if we are cancelled or it loses its pipe

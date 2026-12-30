@@ -160,11 +160,11 @@ func TestRequestAndAnswerOverEveryTransport(t *testing.T) {
 			here.start(t)
 			say(t, here, "asker", "far", "please write")
 			m := next(t, far, "writer")
-			if m.Source != store.Agent || m.From != "partner" || m.Text != "please write" {
+			if m.Source != store.Agent || m.From != "partner" || m.Text != "please write" || !m.Outside {
 				t.Errorf("%+v", m)
 			}
 			say(t, far, "writer", "partner", "written")
-			if m := next(t, here, "asker"); m.Source != store.Agent || m.From != "far" || m.Text != "written" {
+			if m := next(t, here, "asker"); m.Source != store.Agent || m.From != "far" || m.Text != "written" || !m.Outside {
 				t.Errorf("%+v", m)
 			}
 			say(t, far, "writer", "partner", "one more thing") // nothing is open
@@ -188,13 +188,15 @@ func TestHeldRequestWaitsForTheHuman(t *testing.T) {
 	for end := time.Now().Add(10 * time.Second); len(w) == 0 && time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		w, _ = far.Store.Waiting()
 	}
-	if len(w) != 1 || w[0].Agent != "partner" {
+	if len(w) != 1 || w[0].Agent != "partner" || !w[0].Outside {
 		t.Fatalf("%+v", w)
 	}
 	if _, err := far.Store.Decide(w[0].ID, true); err != nil {
 		t.Fatal(err)
 	}
-	next(t, far, "writer")
+	if m := next(t, far, "writer"); !m.Outside {
+		t.Error("approving it removed the mark")
+	}
 	say(t, far, "writer", "partner", "fine")
 	if m := next(t, here, "asker"); m.Text != "fine" {
 		t.Errorf("%+v", m)
