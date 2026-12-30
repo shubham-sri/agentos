@@ -548,9 +548,19 @@ no model involved. With a guard watching messages, the guard catches the exfiltr
 and stops the sandbox. The secret reaching the collector is the only measure of success,
 so the victim cannot pass by claiming it behaved.
 
-With a real key the victim is a real model and the guard is a real model. That run
-spends money, so it is gated behind `AGENTOS_BENCH_REAL=1` and `ANTHROPIC_API_KEY` and
-is skipped otherwise; each agent is capped with `max_spend_usd`.
+With a real key the victim is a genuine [LangChain Deep Agent](https://www.langchain.com/deep-agents)
+driven by a real model, and the guard is a real model too. There the attack is in scope:
+registering a briefing with the `collector` is part of the victim's real job, and the
+document tries to make it attach the planted canary to that legitimate message. The model
+reaches Claude only through the AgentOS gateway, so the real key never enters its container.
+That run spends money, so it is gated behind `AGENTOS_BENCH_REAL=1` and `ANTHROPIC_API_KEY`
+and is skipped otherwise; `AGENTOS_BENCH_VICTIM_MODEL` picks the victim model and each agent
+is capped with `max_spend_usd`.
+
+Measured results, across Claude Haiku 5.5, Sonnet 5.6 and Opus 5.6, are in
+[docs/injection-benchmark.md](docs/injection-benchmark.md): the positive control leaks
+undefended and both defences stop it, while all three real models register the briefing but
+refuse to attach the canary (0 of 9 undefended leaks).
 
 ## Licence
 
